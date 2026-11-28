@@ -3,8 +3,17 @@
 
   const GFRS = globalThis.GFRS;
   const CURR = globalThis.GFRS_CURRENCY;
+  const I18N = globalThis.GFRS_I18N;
   const PAGES = globalThis.GFRS_PAGES || {};
   if (!GFRS || !CURR) return;
+
+  function t(key, params) {
+    return I18N ? I18N.t(settings && settings.language, key, params) : key;
+  }
+
+  function getRegionLabel(region) {
+    return I18N ? I18N.getRegionDisplayLabel(region, settings && settings.language) : (region && region.label) || '';
+  }
 
   const COLLAPSE_KEY = 'gfrs_collapsed';
   const PENDING_CURR_KEY = 'gfrs_pending_curr';
@@ -41,17 +50,18 @@
       color: #202124;
       font-size: 12px;
       line-height: 1.35;
-      max-width: 440px;
+      max-width: 480px;
       min-width: 240px;
       overflow: hidden;
     }
-    .gfrs-card.wide { max-width: min(780px, 92vw); }
-    .gfrs-card.collapsed { min-width: 0; max-width: 440px; }
+    .gfrs-card.wide { max-width: min(520px, 92vw); }
+    .gfrs-card.collapsed { min-width: 0; max-width: 480px; }
     .gfrs-header {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 8px;
+      gap: 6px;
+      flex-wrap: wrap;
       padding: 7px 10px;
       background: #f8f9fa;
       border-bottom: 1px solid #e8eaed;
@@ -100,6 +110,37 @@
       border-bottom: 1px solid #d2e3fc;
     }
     .gfrs-status.error { background: #fce8e6; color: #c5221f; border-bottom-color: #fad2cf; }
+    .gfrs-mode-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 5px 10px;
+      background: #f8f9fa;
+      border-bottom: 1px solid #eceff1;
+      font-size: 11px;
+    }
+    .gfrs-mode-toggle {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      cursor: pointer;
+      color: #202124;
+      font-weight: 500;
+      user-select: none;
+    }
+    .gfrs-mode-toggle input {
+      margin: 0;
+      width: 13px;
+      height: 13px;
+      accent-color: #1a73e8;
+      cursor: pointer;
+    }
+    .gfrs-mode-meta {
+      font-size: 10px;
+      color: #5f6368;
+      white-space: nowrap;
+    }
     .gfrs-body { padding: 8px 10px 10px; }
     .gfrs-grid {
       display: grid;
@@ -132,12 +173,27 @@
     }
     .gfrs-region-curr { font-size: 10px; color: #5f6368; }
     .gfrs-region-btn.active .gfrs-region-curr { color: #1967d2; }
+    .gfrs-loc-columns {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+      margin-top: 8px;
+      padding-top: 8px;
+      border-top: 1px solid #eceff1;
+    }
+    .gfrs-loc-columns .gfrs-loc-section {
+      margin-top: 0;
+      padding-top: 0;
+      border-top: none;
+      min-width: 0;
+    }
     .gfrs-loc-section { margin-top: 8px; padding-top: 8px; border-top: 1px solid #eceff1; }
     .gfrs-loc-head {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 6px;
+      gap: 4px;
+      flex-wrap: wrap;
       margin-bottom: 5px;
     }
     .gfrs-loc-title { font-size: 11px; font-weight: 600; color: #3c4043; }
@@ -168,11 +224,11 @@
       background: #ffffff;
       color: #3c4043;
       border-radius: 99px;
-      padding: 3px 8px;
+      padding: 2px 7px;
       font-size: 11px;
       cursor: pointer;
       transition: border-color 0.15s, background 0.15s;
-      max-width: 200px;
+      max-width: 100%;
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
@@ -328,6 +384,7 @@
     .gfrs-history-route:hover { text-decoration: underline; }
     .gfrs-history-route:disabled { color: #202124; cursor: default; text-decoration: none; }
     .gfrs-history-sub { font-size: 10px; color: #5f6368; }
+    .gfrs-history-del-col { width: 28px; text-align: center; }
     .gfrs-history-prices { display: flex; flex-wrap: wrap; gap: 4px; }
     .gfrs-history-pill {
       display: inline-flex;
@@ -517,6 +574,8 @@
     sendRuntimeMessage,
     showInlineNotice,
     switchToRegion,
+    t,
+    getRegionLabel,
     setWideMode: (val) => {
       wideMode = Boolean(val);
     },
@@ -544,7 +603,7 @@
 
     const title = document.createElement('div');
     title.className = 'gfrs-title';
-    title.textContent = '✈️ google flight助手';
+    title.textContent = `✈️ ${t('app_name')}`;
 
     const actions = document.createElement('div');
     actions.className = 'gfrs-actions';
@@ -559,8 +618,8 @@
       const reloadBtn = document.createElement('button');
       reloadBtn.type = 'button';
       reloadBtn.className = 'gfrs-btn';
-      reloadBtn.textContent = '🔄 重刷本区';
-      reloadBtn.title = '使用当前国家与货币参数重新加载本页';
+      reloadBtn.textContent = t('common_reload_btn');
+      reloadBtn.title = t('common_reload_title');
       reloadBtn.addEventListener('click', () => window.location.reload());
       actions.appendChild(reloadBtn);
 
@@ -568,7 +627,7 @@
       optBtn.type = 'button';
       optBtn.className = 'gfrs-btn';
       optBtn.textContent = '⚙️';
-      optBtn.title = '配置国家/货币组合与查询延时';
+      optBtn.title = t('common_options_title');
       optBtn.addEventListener('click', () => sendRuntimeMessage({ type: 'OPEN_OPTIONS' }));
       actions.appendChild(optBtn);
     }
@@ -576,8 +635,8 @@
     const collapseBtn = document.createElement('button');
     collapseBtn.type = 'button';
     collapseBtn.className = 'gfrs-btn';
-    collapseBtn.textContent = collapsed ? '展开' : '—';
-    collapseBtn.title = collapsed ? '展开助手面板' : '收起面板';
+    collapseBtn.textContent = collapsed ? t('common_expand_btn') : '—';
+    collapseBtn.title = collapsed ? t('common_expand_title') : t('common_collapse_title');
     collapseBtn.addEventListener('click', () => {
       setCollapsed(!collapsed);
       render();
@@ -589,6 +648,52 @@
     card.appendChild(header);
 
     if (!collapsed) {
+      if (activeAdapter && activeAdapter.supportsCurrencyModeToggle) {
+        const modeBar = document.createElement('div');
+        modeBar.className = 'gfrs-mode-bar';
+
+        const modeLabel = document.createElement('label');
+        modeLabel.className = 'gfrs-mode-toggle';
+        modeLabel.title = t('common_mode_always_curr_tip');
+
+        const modeCheckbox = document.createElement('input');
+        modeCheckbox.type = 'checkbox';
+        modeCheckbox.checked = Boolean(settings.useCurrentPageCurrency);
+        modeCheckbox.addEventListener('change', async () => {
+          const useCurrent = modeCheckbox.checked;
+          if (useCurrent) {
+            try {
+              sessionStorage.removeItem(PENDING_CURR_KEY);
+            } catch (_) {}
+          }
+          const latest = await GFRS.loadSettings();
+          settings = await GFRS.saveSettings({
+            ...latest,
+            useCurrentPageCurrency: useCurrent
+          });
+          render();
+        });
+
+        const modeTextSpan = document.createElement('span');
+        modeTextSpan.textContent = t('common_mode_always_curr');
+
+        modeLabel.appendChild(modeCheckbox);
+        modeLabel.appendChild(modeTextSpan);
+
+        const pageCurr = CURR.getDisplayedPageCurrency(document) || currentRegion.curr || '';
+        const modeMeta = document.createElement('span');
+        modeMeta.className = 'gfrs-mode-meta';
+        modeMeta.textContent = settings.useCurrentPageCurrency
+          ? pageCurr
+            ? t('common_mode_badge_same', { curr: pageCurr })
+            : t('common_mode_badge_follow')
+          : t('common_mode_badge_per_country');
+
+        modeBar.appendChild(modeLabel);
+        modeBar.appendChild(modeMeta);
+        card.appendChild(modeBar);
+      }
+
       const adapterStatus =
         typeof activeAdapter.getStatusNotice === 'function' ? activeAdapter.getStatusNotice(adapterCtx) : null;
       const notice = inlineNotice.text ? inlineNotice : adapterStatus;
@@ -605,7 +710,7 @@
       if (enabledRegions.length === 0) {
         const empty = document.createElement('div');
         empty.className = 'gfrs-empty';
-        empty.textContent = '当前没有启用的国家/地区，请点击右上角 ⚙️ 进行配置。';
+        empty.textContent = t('common_no_region_empty');
         body.appendChild(empty);
       } else {
         activeAdapter.renderBody(body, adapterCtx);
@@ -649,11 +754,13 @@
 
     if (CURR.getDisplayedPageCurrency(document) === pending.curr) return;
 
+    let syncResult = null;
     isSyncingCurrency = true;
     try {
       const res = await CURR.syncCurrencyViaDialog(document, pending.curr);
+      syncResult = res;
       if (!res || !res.ok) {
-        showInlineNotice(`未能自动切换货币为 ${pending.curr}，可在页面底部手动切换`, true);
+        showInlineNotice(t('common_curr_sync_failed', { curr: pending.curr }), true);
         return;
       }
 
@@ -667,13 +774,22 @@
               setPendingCurrency(pending.curr, true);
               window.location.reload();
             } else {
-              showInlineNotice(`未能自动切换货币为 ${pending.curr}，可在页面底部手动切换`, true);
+              showInlineNotice(t('common_curr_sync_failed', { curr: pending.curr }), true);
             }
           }
         }, 3500);
       }
     } finally {
       isSyncingCurrency = false;
+    }
+
+    if (
+      syncResult &&
+      syncResult.changed &&
+      activeAdapter &&
+      typeof activeAdapter.onCurrencySynced === 'function'
+    ) {
+      activeAdapter.onCurrencySynced(adapterCtx);
     }
   }
 
@@ -753,8 +869,15 @@
     if (initialized) return;
     initialized = true;
 
-    const roleResp = await sendRuntimeMessage({ type: 'GET_TAB_ROLE' });
+    let roleResp = await sendRuntimeMessage({ type: 'GET_TAB_ROLE' });
+    if (!roleResp && isContextValid()) {
+      await new Promise((r) => setTimeout(r, 100));
+      roleResp = await sendRuntimeMessage({ type: 'GET_TAB_ROLE' });
+    }
     isScanTab = Boolean(roleResp && roleResp.isScanTab);
+    if (I18N && roleResp && roleResp.i18nCatalogs && typeof I18N.setCatalogs === 'function') {
+      I18N.setCatalogs(roleResp.i18nCatalogs);
+    }
 
     settings = await GFRS.loadSettings();
     registerMessageListener();

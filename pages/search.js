@@ -19,6 +19,26 @@
     throw new Error('GFRS_CURRENCY module not loaded');
   }
 
+  function getI18n() {
+    if (root.GFRS_I18N) return root.GFRS_I18N;
+    if (typeof require === 'function') return require('../i18n.js');
+    return null;
+  }
+
+  function tMsg(ctx, key, params) {
+    if (ctx && typeof ctx.t === 'function') return ctx.t(key, params);
+    const I18N = getI18n();
+    const lang = ctx && typeof ctx.getSettings === 'function' ? ctx.getSettings().language : undefined;
+    return I18N ? I18N.t(lang, key, params) : key;
+  }
+
+  function getRegionLabel(ctx, region) {
+    if (ctx && typeof ctx.getRegionLabel === 'function') return ctx.getRegionLabel(region);
+    const I18N = getI18n();
+    const lang = ctx && typeof ctx.getSettings === 'function' ? ctx.getSettings().language : undefined;
+    return I18N ? I18N.getRegionDisplayLabel(region, lang) : (region && region.label) || '';
+  }
+
   const SEARCH_TARGET_KEY = 'gfrs_search_active_target';
   const HISTORY_OPEN_KEY = 'gfrs_history_table_open';
   const HISTORY_FILTER_KEY = 'gfrs_history_table_filter';
@@ -82,7 +102,7 @@
       const aria = gfrs.normalizeSpace(input.getAttribute('aria-label') || '');
       const parts = splitInputValues(readInputText(input));
       if (parts.length === 0) continue;
-      if (/(?:出发|Where from)/i.test(aria) && originLabels.length === 0) {
+      if (/(?:出发|出發|Where from)/i.test(aria) && originLabels.length === 0) {
         originLabels = parts;
       } else if (/(?:目的|Where to)/i.test(aria) && destinationLabels.length === 0) {
         destinationLabels = parts;
@@ -219,9 +239,9 @@
     const counter = document.createElement('span');
     counter.className = activeItems.length >= maxPerSide ? 'gfrs-counter full' : 'gfrs-counter';
     if (isMultiCity && !isKindEnabled) {
-      counter.textContent = '未激活该方向';
+      counter.textContent = tMsg(ctx, 'search_inactive_badge');
     } else {
-      counter.textContent = `当前 ${activeItems.length}/${maxPerSide}`;
+      counter.textContent = `${activeItems.length}/${maxPerSide}`;
     }
     secRight.appendChild(counter);
 
@@ -229,8 +249,11 @@
       const clearLocBtn = document.createElement('button');
       clearLocBtn.type = 'button';
       clearLocBtn.className = 'gfrs-mini-link';
-      clearLocBtn.textContent = '清空';
-      clearLocBtn.title = `清空${titleText}历史记录`;
+      clearLocBtn.textContent = tMsg(ctx, 'search_clear_btn');
+      clearLocBtn.title = tMsg(
+        ctx,
+        kind === 'origin' ? 'search_clear_origin_title' : 'search_clear_dest_title'
+      );
       clearLocBtn.addEventListener('click', async () => {
         recentLocations = await GFRS.clearRecentLocations(kind);
         ctx.render();
@@ -245,7 +268,7 @@
     if (list.length === 0) {
       const empty = document.createElement('div');
       empty.className = 'gfrs-loc-empty';
-      empty.textContent = '暂无记录，搜索或浏览航班后将自动收集';
+      empty.textContent = tMsg(ctx, 'search_loc_empty');
       section.appendChild(empty);
       body.appendChild(section);
       return;
@@ -266,42 +289,70 @@
       }
       chip.textContent = `${isSelected ? '✓ ' : '+ '}${formatLocationChipText(item)}`;
 
-      const kindLabel = kind === 'origin' ? '出发地' : '目的地';
+      const kindLabel = tMsg(ctx, kind === 'origin' ? 'search_kind_origin' : 'search_kind_dest');
+      const itemName = item.label || item.code;
       if (isMultiCity && !activeTarget) {
-        chip.title = `请先在网页中点击任意航段的${kindLabel}输入框`;
+        chip.title = tMsg(ctx, 'search_chip_pick_first_title', { kind: kindLabel });
       } else if (isMultiCity && !isKindEnabled) {
-        const activeLabel = activeTarget.kind === 'origin' ? '出发地' : '目的地';
-        chip.title = `当前激活的是第 ${activeTarget.legIndex + 1} 程${activeLabel}，请先点击${kindLabel}输入框`;
+        const activeKindLabel = tMsg(
+          ctx,
+          activeTarget.kind === 'origin' ? 'search_kind_origin' : 'search_kind_dest'
+        );
+        chip.title = tMsg(ctx, 'search_chip_wrong_kind_title', {
+          leg: activeTarget.legIndex + 1,
+          activeKind: activeKindLabel,
+          kind: kindLabel
+        });
       } else if (isSelected) {
-        chip.title = `${item.label || item.code} (${item.code}) 已在当前${kindLabel}中`;
+        chip.title = tMsg(ctx, 'search_chip_already_title', {
+          name: itemName,
+          code: item.code,
+          kind: kindLabel
+        });
       } else {
         chip.title = isMultiCity
-          ? `点击向第 ${targetLegIndex + 1} 程${kindLabel}追加 ${item.label || item.code} (${item.code})`
-          : `点击向当前${kindLabel}追加 ${item.label || item.code} (${item.code})`;
+          ? tMsg(ctx, 'search_chip_append_leg_title', {
+              leg: targetLegIndex + 1,
+              kind: kindLabel,
+              name: itemName,
+              code: item.code
+            })
+          : tMsg(ctx, 'search_chip_append_title', {
+              kind: kindLabel,
+              name: itemName,
+              code: item.code
+            });
       }
 
       chip.addEventListener('click', () => {
         if (isMultiCity) {
           if (!activeTarget) {
-            ctx.showInlineNotice('多程搜索请先点击网页中某一段的出发地或目的地输入框', true);
+            ctx.showInlineNotice(tMsg(ctx, 'search_notice_pick_multicity'), true);
             return;
           }
           if (!isKindEnabled) {
-            const activeLabel = activeTarget.kind === 'origin' ? '出发地' : '目的地';
+            const activeKindLabel = tMsg(
+              ctx,
+              activeTarget.kind === 'origin' ? 'search_kind_origin' : 'search_kind_dest'
+            );
             ctx.showInlineNotice(
-              `当前激活的是第 ${activeTarget.legIndex + 1} 程${activeLabel}，如需填${kindLabel}请先点击对应框`,
+              tMsg(ctx, 'search_notice_wrong_kind', {
+                leg: activeTarget.legIndex + 1,
+                activeKind: activeKindLabel,
+                kind: kindLabel
+              }),
               true
             );
             return;
           }
           if (!legReady) {
-            ctx.showInlineNotice('该新增航段尚未生成搜索参数，请先选定日期或任意机场后再追加', true);
+            ctx.showInlineNotice(tMsg(ctx, 'search_notice_leg_not_ready'), true);
             return;
           }
         }
 
         if (isSelected) {
-          ctx.showInlineNotice(`该地点已在当前${kindLabel}中`, false);
+          ctx.showInlineNotice(tMsg(ctx, 'search_notice_already_selected', { kind: kindLabel }), false);
           return;
         }
 
@@ -316,13 +367,16 @@
           if (isMultiCity && activeTarget) saveActiveTarget(activeTarget);
           window.location.href = res.url;
         } else if (res.reason === 'limit_reached') {
-          ctx.showInlineNotice(`${kindLabel}已达上限（最多 ${maxPerSide} 个）`, true);
+          ctx.showInlineNotice(
+            tMsg(ctx, 'search_notice_limit_reached', { kind: kindLabel, max: maxPerSide }),
+            true
+          );
         } else if (res.reason === 'leg_not_ready') {
-          ctx.showInlineNotice('该新增航段尚未生成搜索参数，请先选定日期或任意机场后再追加', true);
+          ctx.showInlineNotice(tMsg(ctx, 'search_notice_leg_not_ready'), true);
         } else if (res.reason === 'duplicate') {
-          ctx.showInlineNotice(`该地点已在当前${kindLabel}中`, false);
+          ctx.showInlineNotice(tMsg(ctx, 'search_notice_already_selected', { kind: kindLabel }), false);
         } else {
-          ctx.showInlineNotice('当前搜索参数暂不支持直接追加地点', true);
+          ctx.showInlineNotice(tMsg(ctx, 'search_notice_tfs_unsupported'), true);
         }
       });
 
@@ -435,16 +489,25 @@
     for (const region of enabledRegions) {
       const effectiveCurr = CURR.getEffectiveCurrency(settings, document, currentRegion, region);
       const isActive = CURR.isRegionActive(settings, currentRegion, region, effectiveCurr);
+      const displayLabel = getRegionLabel(ctx, region);
 
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = isActive ? 'gfrs-region-btn active' : 'gfrs-region-btn';
       btn.title = isActive
-        ? `当前已是 ${region.label} (${region.gl}/${effectiveCurr})，点击重刷`
-        : `点击切换为 ${region.label} (${region.gl}/${effectiveCurr})`;
+        ? tMsg(ctx, 'search_region_active_title', {
+            label: displayLabel,
+            gl: region.gl,
+            curr: effectiveCurr
+          })
+        : tMsg(ctx, 'search_region_switch_title', {
+            label: displayLabel,
+            gl: region.gl,
+            curr: effectiveCurr
+          });
 
       const labelEl = document.createElement('span');
-      labelEl.textContent = region.label;
+      labelEl.textContent = displayLabel;
 
       const currEl = document.createElement('span');
       currEl.className = 'gfrs-region-curr';
@@ -475,20 +538,23 @@
       statusSpan.className = 'gfrs-loc-title';
 
       if (!activeTarget) {
-        statusSpan.textContent = '多程模式：请先点击网页中某一段的出发地或目的地框';
+        statusSpan.textContent = tMsg(ctx, 'search_multicity_pick_box');
         head.appendChild(statusSpan);
       } else {
-        const kindLabel = activeTarget.kind === 'origin' ? '出发地' : '目的地';
+        const kindLabel = tMsg(
+          ctx,
+          activeTarget.kind === 'origin' ? 'search_kind_origin' : 'search_kind_dest'
+        );
         const legReady = activeTarget.legIndex < legs.length;
         statusSpan.textContent = legReady
-          ? `多程目标：第 ${activeTarget.legIndex + 1} 程 · ${kindLabel}`
-          : `第 ${activeTarget.legIndex + 1} 程（尚未生成参数，请先选日期/机场）`;
+          ? tMsg(ctx, 'search_multicity_target', { leg: activeTarget.legIndex + 1, kind: kindLabel })
+          : tMsg(ctx, 'search_multicity_unready', { leg: activeTarget.legIndex + 1 });
         head.appendChild(statusSpan);
 
         const clearTargetBtn = document.createElement('button');
         clearTargetBtn.type = 'button';
         clearTargetBtn.className = 'gfrs-mini-link';
-        clearTargetBtn.textContent = '清除目标';
+        clearTargetBtn.textContent = tMsg(ctx, 'search_clear_target');
         clearTargetBtn.addEventListener('click', () => {
           saveActiveTarget(null);
           ctx.render();
@@ -504,8 +570,11 @@
     const legReady = !isMultiCity || (activeTarget && targetLegIndex < legs.length);
     const targetLeg = legReady && legs[targetLegIndex] ? legs[targetLegIndex] : { origins: [], destinations: [] };
 
-    renderLocationSection(body, ctx, {
-      titleText: '最近出发地',
+    const locCols = document.createElement('div');
+    locCols.className = 'gfrs-loc-columns';
+
+    renderLocationSection(locCols, ctx, {
+      titleText: tMsg(ctx, 'search_origin_title'),
       kind: 'origin',
       list: recentLocations.origins || [],
       activeItems: isMultiCity ? (activeTarget && activeTarget.kind === 'origin' ? targetLeg.origins : []) : targetLeg.origins,
@@ -515,8 +584,8 @@
       legReady: Boolean(legReady)
     });
 
-    renderLocationSection(body, ctx, {
-      titleText: '最近目的地',
+    renderLocationSection(locCols, ctx, {
+      titleText: tMsg(ctx, 'search_dest_title'),
       kind: 'destination',
       list: recentLocations.destinations || [],
       activeItems: isMultiCity
@@ -530,14 +599,17 @@
       legReady: Boolean(legReady)
     });
 
+    body.appendChild(locCols);
+
     const hint = document.createElement('div');
     hint.className = 'gfrs-hint';
     const curText = currentRegion.gl && currentRegion.curr
-      ? `当前: ${currentRegion.gl}/${currentRegion.curr}`
-      : '当前未指定地区参数';
-    const modeText = settings.useCurrentPageCurrency ? '同货币' : '一国一币';
-    const tripText = isMultiCity ? '多程先选框再点追加' : `最多 ${GFRS.MAX_SEARCH_LOCATIONS_PER_SIDE} 个`;
-    hint.textContent = `${curText} · ${modeText} · ${tripText}`;
+      ? tMsg(ctx, 'common_current_region', { gl: currentRegion.gl, curr: currentRegion.curr })
+      : tMsg(ctx, 'common_no_region_param');
+    const tripText = isMultiCity
+      ? tMsg(ctx, 'search_trip_multicity')
+      : tMsg(ctx, 'search_trip_max', { max: GFRS.MAX_SEARCH_LOCATIONS_PER_SIDE });
+    hint.textContent = tMsg(ctx, 'search_hint', { regionText: curText, tripText });
     body.appendChild(hint);
 
     renderHistorySection(body, ctx);
@@ -636,6 +708,102 @@
     });
   }
 
+  function formatAirportWithLabel(code, labelsMap) {
+    const gfrs = getGfrs();
+    const upperCode = String(code || '').trim().toUpperCase();
+    if (!upperCode) return '';
+    const labels = labelsMap && typeof labelsMap === 'object' ? labelsMap : {};
+    const rawLabel = gfrs.normalizeSpace(labels[`1|${upperCode}`] || '');
+    if (!rawLabel || rawLabel.toUpperCase() === upperCode) return upperCode;
+
+    const escaped = upperCode.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const cleanLabel = rawLabel
+      .replace(new RegExp(`[（(]\\s*${escaped}\\s*[）)]\\s*$`, 'i'), '')
+      .replace(new RegExp(`\\s+${escaped}$`, 'i'), '')
+      .trim();
+
+    if (!cleanLabel || cleanLabel.toUpperCase() === upperCode) return upperCode;
+    if (cleanLabel.toUpperCase().endsWith(upperCode)) return cleanLabel;
+    return /[A-Za-z0-9]$/.test(cleanLabel) ? `${cleanLabel} ${upperCode}` : `${cleanLabel}${upperCode}`;
+  }
+
+  function formatRouteTextWithLabels(routeText, labelsMap) {
+    const raw = String(routeText || '').trim();
+    if (!raw) return '';
+    return raw.replace(/\b([A-Z]{3})\b/g, (code) => formatAirportWithLabel(code, labelsMap));
+  }
+
+  function formatLegTimeSpan(leg) {
+    if (!leg || typeof leg !== 'object') return '';
+    const startPart = [leg.date, leg.depTime].filter(Boolean).join(' ');
+    const endPart = [leg.arrTime, leg.dayOffset].filter(Boolean).join(' ');
+    if (startPart && endPart) return `${startPart} → ${endPart}`;
+    return startPart || endPart;
+  }
+
+  function formatStopsFromCount(count, lang) {
+    const I18N = getI18n();
+    const n = Number(count);
+    if (!Number.isFinite(n) || n < 0) return '';
+    if (n === 0) return I18N ? I18N.t(lang, 'stops_direct') : 'Nonstop';
+    if (n === 1) return I18N ? I18N.t(lang, 'stops_one') : '1 stop';
+    return I18N ? I18N.t(lang, 'stops_many', { count: n }) : `${n} stops`;
+  }
+
+  function parseLegacyStopCounts(stopsText) {
+    const raw = String(stopsText || '').trim();
+    if (!raw) return [];
+    const parts = raw.split(/\s*\/\s*/).filter(Boolean);
+    const counts = [];
+    for (const part of parts) {
+      if (/(?:直达|直達|直飞|直飛|Nonstop)/i.test(part)) {
+        counts.push(0);
+      } else {
+        const m = part.match(/(\d+)/);
+        if (m) counts.push(Number(m[1]));
+      }
+    }
+    return counts.length === parts.length ? counts : [];
+  }
+
+  function formatHistoryStops(meta, lang) {
+    const counts =
+      Array.isArray(meta.legStopCounts) && meta.legStopCounts.length > 0
+        ? meta.legStopCounts
+        : parseLegacyStopCounts(meta.stopsText);
+    if (counts.length > 0) {
+      if (counts.every((c) => c === 0)) return formatStopsFromCount(0, lang);
+      return counts.map((c) => formatStopsFromCount(c, lang)).filter(Boolean).join(' / ');
+    }
+    return String(meta.stopsText || '').trim();
+  }
+
+  /**
+   * Build the 2-line display text for a cached flight row:
+   * - titleLine: "<城市名三字码→城市名三字码> · <直达|转机N次>"
+   * - timeLine: "<YYYY-MM-DD HH:mm → HH:mm (+N)>" (omits arrival date; falls back to dateText for legacy records)
+   */
+  function formatHistoryFlightLines(flight, labelsMap, lang) {
+    const I18N = getI18n();
+    const activeLang = lang || (I18N ? I18N.detectDefaultLanguage() : 'en');
+    const meta = flight && flight.meta && typeof flight.meta === 'object' ? flight.meta : {};
+    const fallbackRoute = I18N
+      ? I18N.t(activeLang, 'search_history_row_fallback', {
+          id: String((flight && flight.flightKey) || '').slice(0, 14)
+        })
+      : `Flight ${String((flight && flight.flightKey) || '').slice(0, 14)}`;
+    const routePart = formatRouteTextWithLabels(meta.routeText, labelsMap) || fallbackRoute;
+    const stopsPart = formatHistoryStops(meta, activeLang);
+    const titleLine = stopsPart ? `${routePart} · ${stopsPart}` : routePart;
+
+    const legTimes = Array.isArray(meta.legTimes) ? meta.legTimes : [];
+    const formattedLegs = legTimes.map(formatLegTimeSpan).filter(Boolean);
+    const timeLine = formattedLegs.length > 0 ? formattedLegs.join(' · ') : String(meta.dateText || '').trim();
+
+    return { titleLine, timeLine };
+  }
+
+  /* 暂注释保留：多国报价按钮列相关辅助函数（后续如需恢复跨国比价矩阵可直接启用）
   function formatShortTime(ts) {
     if (!Number.isFinite(Number(ts)) || Number(ts) <= 0) return '';
     try {
@@ -670,10 +838,10 @@
       })
       .sort((a, b) => a.numericPrice - b.numericPrice);
   }
+  */
 
   function renderHistorySection(body, ctx) {
     const GFRS = getGfrs();
-    const settings = ctx.getSettings();
     const open = isHistoryOpen();
     const filterMode = getHistoryFilter();
     const relatedFlights = filterCachedFlights(cachedFlights, currentTfsLocations, 'related');
@@ -688,7 +856,10 @@
     const toggleBtn = document.createElement('button');
     toggleBtn.type = 'button';
     toggleBtn.className = 'gfrs-history-toggle';
-    toggleBtn.textContent = `${open ? '▾' : '▸'} 📊 历史查价对比总表 (${cachedFlights.length})`;
+    toggleBtn.textContent = tMsg(ctx, 'search_history_toggle', {
+      arrow: open ? '▾' : '▸',
+      count: cachedFlights.length
+    });
     toggleBtn.addEventListener('click', () => {
       const nextOpen = !isHistoryOpen();
       setHistoryOpen(nextOpen);
@@ -704,7 +875,7 @@
       const relBtn = document.createElement('button');
       relBtn.type = 'button';
       relBtn.className = filterMode === 'related' ? 'gfrs-history-tab active' : 'gfrs-history-tab';
-      relBtn.textContent = `相关航线 (${relatedFlights.length})`;
+      relBtn.textContent = tMsg(ctx, 'search_history_tab_related', { count: relatedFlights.length });
       relBtn.addEventListener('click', () => {
         setHistoryFilter('related');
         ctx.render();
@@ -713,7 +884,7 @@
       const allBtn = document.createElement('button');
       allBtn.type = 'button';
       allBtn.className = filterMode === 'all' ? 'gfrs-history-tab active' : 'gfrs-history-tab';
-      allBtn.textContent = `全部 (${cachedFlights.length})`;
+      allBtn.textContent = tMsg(ctx, 'search_history_tab_all', { count: cachedFlights.length });
       allBtn.addEventListener('click', () => {
         setHistoryFilter('all');
         ctx.render();
@@ -736,8 +907,8 @@
       empty.className = 'gfrs-empty';
       empty.textContent =
         cachedFlights.length === 0
-          ? '暂无历史查价记录；浏览任意航班详情页或扫价后将自动汇总至此。'
-          : '当前航线暂无匹配记录，可点击上方「全部」查看。';
+          ? tMsg(ctx, 'search_history_empty')
+          : tMsg(ctx, 'search_history_empty_related');
       section.appendChild(empty);
       body.appendChild(section);
       return;
@@ -751,15 +922,19 @@
 
     const thead = document.createElement('thead');
     const headRow = document.createElement('tr');
-    for (const label of ['航班', '各国报价（按价格升序，点击直达）', '删']) {
-      const th = document.createElement('th');
-      th.textContent = label;
-      headRow.appendChild(th);
-    }
+    // 暂注释保留：'各国报价（按价格升序，点击直达）' 列已按要求先隐藏
+    const thFlight = document.createElement('th');
+    thFlight.textContent = tMsg(ctx, 'search_history_col_flight');
+    headRow.appendChild(thFlight);
+    const thDel = document.createElement('th');
+    thDel.className = 'gfrs-history-del-col';
+    thDel.textContent = tMsg(ctx, 'search_history_col_del');
+    headRow.appendChild(thDel);
     thead.appendChild(headRow);
     table.appendChild(thead);
 
     const tbody = document.createElement('tbody');
+    const activeLang = ctx && typeof ctx.getSettings === 'function' ? ctx.getSettings().language : undefined;
     for (const flight of visibleFlights) {
       const meta = flight.meta && typeof flight.meta === 'object' ? flight.meta : {};
       const bookingUrl = meta.bookingUrl || '';
@@ -769,31 +944,31 @@
       const flightBox = document.createElement('div');
       flightBox.className = 'gfrs-history-flight';
 
+      const { titleLine, timeLine } = formatHistoryFlightLines(flight, recentLocations.labels, activeLang);
       const routeBtn = document.createElement('button');
       routeBtn.type = 'button';
       routeBtn.className = 'gfrs-history-route';
-      routeBtn.textContent = meta.routeText || `航班 ${String(flight.flightKey || '').slice(0, 14)}`;
+      routeBtn.textContent = titleLine;
       if (bookingUrl) {
-        routeBtn.title = '在新标签页打开该航班详情';
+        routeBtn.title = tMsg(ctx, 'search_history_open_title');
         routeBtn.addEventListener('click', () => window.open(bookingUrl, '_blank', 'noopener'));
       } else {
         routeBtn.disabled = true;
       }
       flightBox.appendChild(routeBtn);
 
-      const subText = [meta.dateText, meta.flightText, formatShortTime(flight.updatedAt)]
-        .filter(Boolean)
-        .join(' · ');
-      if (subText) {
+      if (timeLine) {
         const sub = document.createElement('div');
         sub.className = 'gfrs-history-sub';
-        sub.textContent = subText;
+        sub.textContent = timeLine;
         flightBox.appendChild(sub);
       }
 
       tdFlight.appendChild(flightBox);
       tr.appendChild(tdFlight);
 
+      /* 暂注释保留：右侧多国报价胶囊列（后续如需恢复可取消此处与 collectFlightPills 注释）
+      const settings = ctx.getSettings();
       const tdPrices = document.createElement('td');
       const pillsWrap = document.createElement('div');
       pillsWrap.className = 'gfrs-history-prices';
@@ -840,13 +1015,15 @@
       }
       tdPrices.appendChild(pillsWrap);
       tr.appendChild(tdPrices);
+      */
 
       const tdDel = document.createElement('td');
+      tdDel.className = 'gfrs-history-del-col';
       const delBtn = document.createElement('button');
       delBtn.type = 'button';
       delBtn.className = 'gfrs-history-del';
       delBtn.textContent = '×';
-      delBtn.title = '删除此条查价记录';
+      delBtn.title = tMsg(ctx, 'search_history_del_title');
       delBtn.addEventListener('click', async () => {
         await GFRS.deleteCachedFlight(flight.flightKey);
         cachedFlights = cachedFlights.filter((f) => f.flightKey !== flight.flightKey);
@@ -877,7 +1054,9 @@
     // Exported for offline unit tests
     extractSearchLegLabels,
     detectLegTargetFromEvent,
-    filterCachedFlights
+    filterCachedFlights,
+    formatRouteTextWithLabels,
+    formatHistoryFlightLines
   };
 
   root.GFRS_PAGES = root.GFRS_PAGES || {};

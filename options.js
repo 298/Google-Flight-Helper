@@ -2,8 +2,11 @@
   'use strict';
 
   const GFRS = globalThis.GFRS;
+  const I18N = globalThis.GFRS_I18N;
   let draftRegions = [];
+  let currentLang = I18N ? I18N.detectDefaultLanguage() : 'en';
 
+  const elLanguage = document.getElementById('language-select');
   const elRegionsBody = document.getElementById('regions-tbody');
   const elPresetChips = document.getElementById('preset-chips');
   const elBetweenDelay = document.getElementById('between-delay');
@@ -19,6 +22,10 @@
 
   let toastTimer = null;
 
+  function t(key, params) {
+    return I18N ? I18N.t(currentLang, key, params) : key;
+  }
+
   function showToast(msg, isError = false) {
     if (toastTimer) clearTimeout(toastTimer);
     elToast.textContent = msg;
@@ -28,9 +35,22 @@
     }, 3500);
   }
 
+  function renderLanguageOptions() {
+    if (!elLanguage || !I18N) return;
+    elLanguage.innerHTML = '';
+    for (const opt of I18N.LANGUAGE_OPTIONS) {
+      const option = document.createElement('option');
+      option.value = opt.code;
+      option.textContent = opt.label;
+      elLanguage.appendChild(option);
+    }
+    elLanguage.value = currentLang;
+  }
+
   function renderPresets() {
     elPresetChips.innerHTML = '';
-    for (const preset of GFRS.PRESET_REGIONS) {
+    const presets = I18N ? I18N.getPresetRegions(currentLang) : GFRS.PRESET_REGIONS;
+    for (const preset of presets) {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'chip';
@@ -40,7 +60,14 @@
           (r) => r.gl.toUpperCase() === preset.gl && r.curr.toUpperCase() === preset.curr
         );
         if (exists) {
-          showToast(`${preset.label} (${preset.gl}/${preset.curr}) 已在列表中`, true);
+          showToast(
+            t('options_toast_preset_exists', {
+              label: preset.label,
+              gl: preset.gl,
+              curr: preset.curr
+            }),
+            true
+          );
           return;
         }
         draftRegions.push({
@@ -48,6 +75,7 @@
           label: preset.label,
           gl: preset.gl,
           curr: preset.curr,
+          customLabel: false,
           enabled: true
         });
         renderRegionsTable();
@@ -73,10 +101,14 @@
       const tdLabel = document.createElement('td');
       const labelInput = document.createElement('input');
       labelInput.type = 'text';
-      labelInput.value = region.label;
-      labelInput.placeholder = '例如 🇭🇰 香港';
+      labelInput.value = I18N ? I18N.getRegionDisplayLabel(region, currentLang) : region.label;
+      labelInput.placeholder = t('options_region_label_placeholder');
       labelInput.addEventListener('input', () => {
-        draftRegions[index].label = labelInput.value;
+        const val = labelInput.value;
+        draftRegions[index].label = val;
+        draftRegions[index].customLabel = I18N
+          ? !I18N.isKnownPresetLabel(draftRegions[index].gl, val)
+          : true;
       });
       tdLabel.appendChild(labelInput);
 
@@ -88,7 +120,11 @@
       glInput.value = region.gl;
       glInput.placeholder = 'HK';
       glInput.addEventListener('input', () => {
-        draftRegions[index].gl = glInput.value.toUpperCase();
+        const nextGl = glInput.value.toUpperCase();
+        draftRegions[index].gl = nextGl;
+        if (I18N) {
+          draftRegions[index].customLabel = !I18N.isKnownPresetLabel(nextGl, draftRegions[index].label);
+        }
       });
       tdGl.appendChild(glInput);
 
@@ -100,9 +136,7 @@
       currInput.value = region.curr;
       currInput.placeholder = 'HKD';
       currInput.disabled = elUseCurrentCurr.checked;
-      currInput.title = elUseCurrentCurr.checked
-        ? '已勾选「按当前页面货币查询」，暂不可编辑（原货币代码已保留）'
-        : '';
+      currInput.title = elUseCurrentCurr.checked ? t('options_curr_locked_tip') : '';
       currInput.addEventListener('input', () => {
         draftRegions[index].curr = currInput.value.toUpperCase();
       });
@@ -141,10 +175,10 @@
       const delBtn = document.createElement('button');
       delBtn.type = 'button';
       delBtn.className = 'btn small danger';
-      delBtn.textContent = '删除';
+      delBtn.textContent = t('options_delete_btn');
       delBtn.addEventListener('click', () => {
         if (draftRegions.length <= 1) {
-          showToast('至少需要保留 1 个国家/货币组合', true);
+          showToast(t('errors_regions_min_one'), true);
           return;
         }
         draftRegions.splice(index, 1);
@@ -167,12 +201,26 @@
 
   async function refreshCacheStats() {
     const stats = await GFRS.getCacheStats();
-    elCacheStats.textContent =
-      `已缓存 ${stats.flightCount} 趟航班 · 最近出发地 ${stats.recentOriginsCount} 个 / 目的地 ${stats.recentDestinationsCount} 个`;
+    elCacheStats.textContent = t('options_cache_stats', {
+      flights: stats.flightCount,
+      origins: stats.recentOriginsCount,
+      dests: stats.recentDestinationsCount
+    });
+  }
+
+  function applyLanguageUi(lang) {
+    currentLang = (I18N && I18N.normalizeLanguage(lang)) || 'en';
+    if (elLanguage) elLanguage.value = currentLang;
+    document.title = t('options_page_title');
+    if (I18N) I18N.applyI18nToDocument(document, currentLang);
+    renderPresets();
+    renderRegionsTable();
+    refreshCacheStats();
   }
 
   async function loadIntoForm() {
     const settings = await GFRS.loadSettings();
+    currentLang = settings.language || (I18N ? I18N.detectDefaultLanguage() : 'en');
     draftRegions = settings.regions.map((r) => ({ ...r }));
     elBetweenDelay.value = (settings.betweenRegionsDelayMs / 1000).toFixed(1);
     elJitterDelay.value = (settings.jitterMs / 1000).toFixed(1);
@@ -183,8 +231,22 @@
     elAutoExpandBooking.checked = settings.autoExpandBookingOptions !== false;
     elUseCurrentCurr.checked = Boolean(settings.useCurrentPageCurrency);
 
-    renderRegionsTable();
-    await refreshCacheStats();
+    renderLanguageOptions();
+    applyLanguageUi(currentLang);
+  }
+
+  if (elLanguage) {
+    elLanguage.addEventListener('change', async () => {
+      const nextLang = (I18N && I18N.normalizeLanguage(elLanguage.value)) || currentLang;
+      // Preserve existing/configured regions untouched when switching display language
+      const latest = await GFRS.loadSettings();
+      await GFRS.saveSettings({
+        ...latest,
+        language: nextLang
+      });
+      applyLanguageUi(nextLang);
+      showToast(t('options_toast_lang_switched'));
+    });
   }
 
   elUseCurrentCurr.addEventListener('change', () => {
@@ -194,40 +256,42 @@
   document.getElementById('add-region-btn').addEventListener('click', () => {
     draftRegions.push({
       id: `custom_${Date.now().toString(36)}`,
-      label: '🌍 新地区',
+      label: t('options_new_region_label'),
       gl: '',
       curr: '',
+      customLabel: true,
       enabled: true
     });
     renderRegionsTable();
   });
 
   document.getElementById('reset-regions-btn').addEventListener('click', () => {
-    draftRegions = GFRS.DEFAULT_SETTINGS.regions.map((r) => ({ ...r }));
+    draftRegions = GFRS.getDefaultRegions(currentLang).map((r) => ({ ...r }));
     renderRegionsTable();
-    showToast('已恢复默认 4 地区组合，请点击右上角「保存设置」生效');
+    showToast(t('options_toast_reset_done'));
   });
 
   document.getElementById('clear-recent-btn').addEventListener('click', async () => {
     await GFRS.clearRecentLocations('all');
     await refreshCacheStats();
-    showToast('已清空最近出发地与目的地记录');
+    showToast(t('options_toast_recent_cleared'));
   });
 
   document.getElementById('clear-cache-btn').addEventListener('click', async () => {
     await GFRS.clearAllCache();
     await refreshCacheStats();
-    showToast('已清空全部历史价格缓存');
+    showToast(t('options_toast_cache_cleared'));
   });
 
   document.getElementById('save-btn').addEventListener('click', async () => {
-    const check = GFRS.validateRegionDrafts(draftRegions, elUseCurrentCurr.checked);
+    const check = GFRS.validateRegionDrafts(draftRegions, elUseCurrentCurr.checked, currentLang);
     if (!check.ok) {
-      showToast(check.error, true);
+      showToast(check.errorCode ? t(check.errorCode) : check.error, true);
       return;
     }
 
     const saved = await GFRS.saveSettings({
+      language: currentLang,
       regions: check.regions,
       betweenRegionsDelayMs: Math.round(Number(elBetweenDelay.value || 4) * 1000),
       jitterMs: Math.round(Number(elJitterDelay.value || 0) * 1000),
@@ -239,6 +303,7 @@
       useCurrentPageCurrency: elUseCurrentCurr.checked
     });
 
+    currentLang = saved.language;
     draftRegions = saved.regions.map((r) => ({ ...r }));
     elBetweenDelay.value = (saved.betweenRegionsDelayMs / 1000).toFixed(1);
     elJitterDelay.value = (saved.jitterMs / 1000).toFixed(1);
@@ -248,11 +313,15 @@
     elKeepHl.checked = saved.keepHl;
     elAutoExpandBooking.checked = Boolean(saved.autoExpandBookingOptions);
     elUseCurrentCurr.checked = Boolean(saved.useCurrentPageCurrency);
-    renderRegionsTable();
+    applyLanguageUi(currentLang);
 
-    showToast('设置已保存，已打开的 Google Flights 页面会立即同步生效');
+    showToast(t('options_toast_saved'));
   });
 
-  renderPresets();
-  loadIntoForm();
+  (async function bootstrap() {
+    if (I18N && typeof I18N.loadCatalogsInExtensionContext === 'function') {
+      await I18N.loadCatalogsInExtensionContext();
+    }
+    await loadIntoForm();
+  })();
 })();

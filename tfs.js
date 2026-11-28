@@ -415,11 +415,25 @@
       const dateText = dateParts.join(' / ');
 
       const flightNums = [];
+      const legStops = [];
+      const legStopCounts = [];
       for (const leg of legs) {
         for (const seg of leg.segments) {
           const code = `${seg.carrier || ''}${seg.flightNumber || ''}`.trim();
           if (code) flightNums.push(code);
         }
+        if (leg.segments.length === 1) {
+          legStops.push('直达');
+          legStopCounts.push(0);
+        } else if (leg.segments.length > 1) {
+          legStops.push(`转机${leg.segments.length - 1}次`);
+          legStopCounts.push(leg.segments.length - 1);
+        }
+      }
+
+      let stopsText = '';
+      if (legStops.length > 0) {
+        stopsText = legStops.every((s) => s === '直达') ? '直达' : legStops.join(' / ');
       }
 
       const originCodes = Array.from(new Set(legs.flatMap((l) => l.origins.map((o) => o.code))));
@@ -430,6 +444,8 @@
         routeText,
         dateText,
         flightText: flightNums.join('+'),
+        stopsText,
+        legStopCounts,
         originCodes,
         destinationCodes
       };

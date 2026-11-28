@@ -19,32 +19,70 @@
     return null;
   }
 
+  function getI18n() {
+    if (root.GFRS_I18N) return root.GFRS_I18N;
+    if (typeof require === 'function') return require('../i18n.js');
+    return null;
+  }
+
+  function tMsg(ctx, key, params) {
+    if (ctx && typeof ctx.t === 'function') return ctx.t(key, params);
+    const I18N = getI18n();
+    const lang = ctx && typeof ctx.getSettings === 'function' ? ctx.getSettings().language : undefined;
+    return I18N ? I18N.t(lang, key, params) : key;
+  }
+
+  function getRegionLabel(ctx, region) {
+    if (ctx && typeof ctx.getRegionLabel === 'function') return ctx.getRegionLabel(region);
+    const I18N = getI18n();
+    const lang = ctx && typeof ctx.getSettings === 'function' ? ctx.getSettings().language : undefined;
+    return I18N ? I18N.getRegionDisplayLabel(region, lang) : (region && region.label) || '';
+  }
+
   // ---------------------------------------------------------------------------
   // Booking DOM Parser (Pure, Offline-Testable)
   // ---------------------------------------------------------------------------
   function normalizeProviderName(raw) {
     const text = getGfrs().normalizeSpace(raw || '');
     if (!text) return '';
-    return text.replace(/^通过\s*/i, '').replace(/\s*预订$/i, '').trim();
+    return text
+      .replace(/^(?:通过|透過|Book with)\s*/i, '')
+      .replace(/\s*(?:预订|預訂)$/i, '')
+      .trim();
   }
 
   function findBookingRows(doc) {
     if (!doc || typeof doc.querySelectorAll !== 'function') return [];
 
-    let rows = Array.from(doc.querySelectorAll('[jsname="DDLpqe"] [jsname="Rt5rob"]'));
-    if (rows.length > 0) return rows;
+    const activeContainer = findActiveBookingContainer(doc);
+    const rootNode = activeContainer || doc;
+    const stopAt = activeContainer || doc.body || null;
+    const filterVisible = (list) => list.filter((row) => !isNodeOrAncestorHidden(row, stopAt));
 
-    rows = Array.from(doc.querySelectorAll('[jsname="DDLpqe"] .gN1nAc'));
-    if (rows.length > 0) return rows;
+    if (typeof rootNode.querySelectorAll === 'function') {
+      let rows = filterVisible(Array.from(rootNode.querySelectorAll('[jsname="Rt5rob"]')));
+      if (rows.length > 0) return rows;
 
-    const optionButtons = Array.from(doc.querySelectorAll('[data-option-index]'));
+      rows = filterVisible(Array.from(rootNode.querySelectorAll('.gN1nAc')));
+      if (rows.length > 0) return rows;
+    }
+
+    if (rootNode !== doc) {
+      let rows = filterVisible(Array.from(doc.querySelectorAll('[jsname="DDLpqe"] [jsname="Rt5rob"]')));
+      if (rows.length > 0) return rows;
+
+      rows = filterVisible(Array.from(doc.querySelectorAll('[jsname="DDLpqe"] .gN1nAc')));
+      if (rows.length > 0) return rows;
+    }
+
+    const optionButtons = Array.from(rootNode.querySelectorAll('[data-option-index]'));
     const seen = new Set();
     const fallbackRows = [];
     for (const node of optionButtons) {
       let curr = node.parentElement;
-      while (curr) {
+      while (curr && curr !== stopAt) {
         if (curr.querySelector && curr.querySelector('span[data-gs]')) {
-          if (!seen.has(curr)) {
+          if (!seen.has(curr) && !isNodeOrAncestorHidden(curr, stopAt)) {
             seen.add(curr);
             fallbackRows.push(curr);
           }
@@ -58,14 +96,28 @@
 
   function extractCollapsedOptionCount(doc) {
     if (!doc || typeof doc.querySelector !== 'function') return 0;
+    const activeContainer = findActiveBookingContainer(doc);
+    const rootNode = activeContainer || doc;
+    const stopAt = activeContainer || doc.body || null;
     const candidates = [
-      doc.querySelector('[jsname="DDLpqe"] [data-expandarialabel]'),
-      doc.querySelector('[jsname="DDLpqe"] button[aria-expanded="false"][aria-label]')
+      rootNode.querySelector('[data-expandarialabel]'),
+      rootNode.querySelector('button[aria-expanded="false"][aria-label]'),
+      rootNode.querySelector('[role="button"][aria-expanded="false"][aria-label]'),
+      rootNode.querySelector('[jsname="nKnuw"] button'),
+      rootNode.querySelector('[jsname="nKnuw"] [role="button"]'),
+      rootNode.querySelector('[jsname="nKnuw"]')
     ];
 
     for (const el of candidates) {
       if (!el || typeof el.getAttribute !== 'function') continue;
-      const raw = el.getAttribute('data-expandarialabel') || el.getAttribute('aria-label') || '';
+      if (isNodeOrAncestorHidden(el, stopAt)) continue;
+      if (el.getAttribute('aria-expanded') === 'true') continue;
+      const raw =
+        el.getAttribute('data-expandarialabel') ||
+        el.getAttribute('aria-label') ||
+        el.textContent ||
+        '';
+      if (isBookingCollapseText(raw)) continue;
       const match = raw.match(/(\d+)/);
       if (match) {
         const count = Number(match[1]);
@@ -107,7 +159,9 @@
     if (!provider) {
       const btn = row.querySelector('button[aria-label]');
       const btnAria = btn && btn.getAttribute ? btn.getAttribute('aria-label') || '' : '';
-      const match = btnAria.match(/(?:通过|预订)\s*([^\s（(]+(?:\s+[^\s（(]+)*?)\s*(?:航空公司|预订|（|\()/);
+      const zhMatch = btnAria.match(/(?:通过|透過|预订|預訂)\s*([^\s（(]+(?:\s+[^\s（(]+)*?)\s*(?:航空公司|预订|預訂|（|\()/);
+      const enMatch = btnAria.match(/(?:Continue with|Book with)\s+(.+?)\s+(?:for|\()/i);
+      const match = zhMatch || enMatch;
       if (match) provider = normalizeProviderName(match[1]);
     }
 
@@ -228,26 +282,99 @@
   // ---------------------------------------------------------------------------
   // In-Place Native Row Sorting & Auto-Expand (Zero DOM Tree Reparenting)
   // ---------------------------------------------------------------------------
+  function isNodeInDoc(doc, node) {
+    if (!doc || !node) return false;
+    if (typeof doc.contains === 'function') {
+      try {
+        return doc.contains(node);
+      } catch (_) {}
+    }
+    let curr = node;
+    while (curr) {
+      if (curr === doc) return true;
+      curr = curr.parentElement;
+    }
+    return false;
+  }
+
+  function isInBookingRow(el, stopAt) {
+    let curr = el;
+    while (curr && curr !== stopAt) {
+      if (curr.getAttribute) {
+        if (curr.getAttribute('jsname') === 'Rt5rob') return true;
+        if (curr.getAttribute('data-option-index') !== null) return true;
+        const cls = curr.getAttribute('class') || '';
+        if (cls.split(/\s+/).includes('gN1nAc')) return true;
+      }
+      curr = curr.parentElement;
+    }
+    return false;
+  }
+
   function isNodeOrAncestorHidden(node, stopAt) {
     let curr = node;
+    let nodeDisplay = '';
     while (curr && curr !== stopAt) {
-      if (curr.getAttribute && curr.getAttribute('aria-hidden') === 'true') return true;
+      if (curr.getAttribute) {
+        if (curr.getAttribute('aria-hidden') === 'true') return true;
+        if (curr.getAttribute('hidden') !== null) return true;
+        if (curr.getAttribute('inert') !== null) return true;
+      }
       if (curr.style && curr.style.display === 'none') return true;
       const markedByUs = curr.getAttribute && curr.getAttribute('data-gfrs-contents') === '1';
-      if (!markedByUs && typeof getComputedStyle === 'function') {
+      if (typeof getComputedStyle === 'function') {
         try {
           const st = getComputedStyle(curr);
-          if (st.display === 'none' || st.visibility === 'hidden') return true;
+          if (curr === node) nodeDisplay = st.display || '';
+          if (st.display === 'none' || st.visibility === 'hidden' || st.visibility === 'collapse') {
+            return true;
+          }
+          if (
+            !markedByUs &&
+            st.display !== 'contents' &&
+            (st.overflow === 'hidden' || st.overflowY === 'hidden' || st.overflow === 'clip' || st.overflowY === 'clip') &&
+            typeof curr.getBoundingClientRect === 'function'
+          ) {
+            if (curr.getBoundingClientRect().height <= 0) return true;
+          }
         } catch (_) {}
       }
       curr = curr.parentElement;
     }
-    if (typeof node.getBoundingClientRect === 'function') {
+    const nodeMarkedByUs = node && node.getAttribute && node.getAttribute('data-gfrs-contents') === '1';
+    if (!nodeMarkedByUs && nodeDisplay !== 'contents' && typeof node.getBoundingClientRect === 'function') {
       try {
         if (node.getBoundingClientRect().height <= 0) return true;
       } catch (_) {}
     }
     return false;
+  }
+
+  function findActiveBookingContainer(doc) {
+    if (!doc || typeof doc.querySelector !== 'function') return null;
+    if (typeof doc.querySelectorAll !== 'function') {
+      return doc.querySelector('[jsname="DDLpqe"]');
+    }
+    const containers = Array.from(doc.querySelectorAll('[jsname="DDLpqe"]'));
+    if (containers.length === 0) return null;
+    const stopAt = doc.body || null;
+    const visible = containers.filter((c) => !isNodeOrAncestorHidden(c, stopAt));
+    if (visible.length === 0) return containers[0];
+    if (visible.length === 1) return visible[0];
+
+    const hasRows = (c) =>
+      Boolean(
+        c.querySelector &&
+          (c.querySelector('.gN1nAc') || c.querySelector('[jsname="Rt5rob"]') || c.querySelector('[data-option-index]'))
+      );
+    const hasToggle = (c) => Boolean(c.querySelector && c.querySelector('[jsname="nKnuw"]'));
+
+    return (
+      visible.find((c) => hasRows(c) && hasToggle(c)) ||
+      visible.find(hasRows) ||
+      visible.find(hasToggle) ||
+      visible[0]
+    );
   }
 
   function findLowestCommonAncestor(elements, boundary) {
@@ -277,29 +404,60 @@
     const marked = Array.from(container.querySelectorAll('[data-gfrs-contents="1"]'));
     for (const el of marked) {
       if (!keepSet || !keepSet.has(el)) {
-        if (el.style) el.style.display = '';
+        if (el.style) {
+          if (el.style.display === 'contents') el.style.display = '';
+          if (el.style.flexDirection) el.style.flexDirection = '';
+        }
         if (typeof el.removeAttribute === 'function') el.removeAttribute('data-gfrs-contents');
+      }
+    }
+  }
+
+  function pinTrailingSiblingsToBottom(parentEl, rowElSet, neededWrappers) {
+    if (!parentEl || !parentEl.children || !parentEl.children.length) return;
+    let sawRowOrWrapper = false;
+    for (const child of Array.from(parentEl.children)) {
+      if (rowElSet.has(child) || neededWrappers.has(child)) {
+        sawRowOrWrapper = true;
+      } else if (sawRowOrWrapper && child.style && child.style.order !== '999999') {
+        child.style.order = '999999';
       }
     }
   }
 
   function sortBookingRowsInPlace(doc) {
     if (!doc || typeof doc.querySelector !== 'function') return { sorted: false, count: 0 };
-    const container = doc.querySelector('[jsname="DDLpqe"]');
+    const container = findActiveBookingContainer(doc);
     if (!container) return { sorted: false, count: 0 };
+
+    // If toggle is currently collapsed, ensure .NIkhAd is never kept visually open by stale inline display:contents
+    const toggleState = findBookingToggleState(doc);
+    if (toggleState && toggleState.state === 'collapsed' && typeof container.querySelectorAll === 'function') {
+      for (const nikhad of Array.from(container.querySelectorAll('.NIkhAd[data-gfrs-contents="1"]'))) {
+        if (nikhad.style && nikhad.style.display === 'contents') nikhad.style.display = '';
+        if (typeof nikhad.removeAttribute === 'function') nikhad.removeAttribute('data-gfrs-contents');
+        for (const inner of Array.from(nikhad.querySelectorAll('[data-gfrs-contents="1"]'))) {
+          if (inner.style && inner.style.display === 'contents') inner.style.display = '';
+          if (typeof inner.removeAttribute === 'function') inner.removeAttribute('data-gfrs-contents');
+        }
+      }
+    }
 
     let candidateRows = Array.from(container.querySelectorAll('.gN1nAc'));
     if (candidateRows.length === 0) {
-      candidateRows = findBookingRows(doc);
+      candidateRows = Array.from(container.querySelectorAll('[jsname="Rt5rob"]'));
+    }
+    if (candidateRows.length === 0) {
+      candidateRows = findBookingRows(doc).filter((rowEl) => isNodeInDoc(container, rowEl));
     }
 
     const pricedRows = [];
-    for (const rowEl of candidateRows) {
+    candidateRows.forEach((rowEl, idx) => {
       const info = extractRowPriceInfo(rowEl);
-      if (!info || info.amount === null) continue;
-      if (isNodeOrAncestorHidden(rowEl, container)) continue;
-      pricedRows.push({ rowEl, amount: info.amount });
-    }
+      if (!info || info.amount === null) return;
+      if (isNodeOrAncestorHidden(rowEl, container)) return;
+      pricedRows.push({ rowEl, amount: info.amount, idx });
+    });
 
     if (pricedRows.length < 2) {
       clearStaleContentsWrappers(container, null);
@@ -334,27 +492,34 @@
     }
 
     for (const wrapper of neededWrappers) {
-      if (wrapper.style && wrapper.style.display !== 'contents') {
-        wrapper.style.display = 'contents';
+      if (wrapper.style) {
+        if (wrapper.style.display !== 'contents') {
+          wrapper.style.display = 'contents';
+        }
+        if (wrapper.style.flexDirection) {
+          wrapper.style.flexDirection = '';
+        }
       }
       if (typeof wrapper.setAttribute === 'function' && wrapper.getAttribute('data-gfrs-contents') !== '1') {
         wrapper.setAttribute('data-gfrs-contents', '1');
       }
     }
 
-    if (Array.isArray(commonAncestor.children) || (commonAncestor.children && commonAncestor.children.length)) {
-      for (const child of Array.from(commonAncestor.children)) {
-        if (!rowElSet.has(child) && !neededWrappers.has(child) && child.style) {
-          if (child.style.order !== '999999999') {
-            child.style.order = '999999999';
-          }
-        }
-      }
+    pinTrailingSiblingsToBottom(commonAncestor, rowElSet, neededWrappers);
+    for (const wrapper of neededWrappers) {
+      pinTrailingSiblingsToBottom(wrapper, rowElSet, neededWrappers);
     }
 
-    for (const { rowEl, amount } of pricedRows) {
+    const sortedRows = pricedRows.slice().sort((a, b) => a.amount - b.amount || a.idx - b.idx);
+    let rankOrder = 0;
+    let prevAmount = null;
+    for (const { rowEl, amount } of sortedRows) {
       if (!rowEl.style) continue;
-      const targetOrder = String(Math.round(amount * 100));
+      if (prevAmount === null || amount !== prevAmount) {
+        rankOrder += 10;
+        prevAmount = amount;
+      }
+      const targetOrder = String(rankOrder);
       if (rowEl.style.order !== targetOrder) {
         rowEl.style.order = targetOrder;
       }
@@ -369,13 +534,24 @@
   let flightPrices = {};
   let scanState = { running: false, statusText: '', error: false };
   let recordedVisitForUrl = false;
-  let expandedForUrl = false;
+  let expandAttemptsForUrl = 0;
+  let lastExpandAttemptAt = 0;
+  let sawExpandedTrueForUrl = false;
+  let lastToggleEl = null;
+  let lastAttemptedToggleEl = null;
+  let lastObservedCurrency = '';
+  let userCollapsedForPage = false;
+  let trustedTrackingAttached = false;
+  let reExpandCount = 0;
+  const trackedToggleElements = typeof WeakSet === 'function' ? new WeakSet() : null;
   let isSavingPassive = false;
   let bodyMutationObserver = null;
   let debounceTimer = null;
   let timer500 = null;
   let timer1500 = null;
   let timer3500 = null;
+  let timer6000 = null;
+  let expandRetryTimer = null;
   let statusAutoClearTimer = null;
 
   function formatTime(ts) {
@@ -396,21 +572,35 @@
     if (timer500) clearTimeout(timer500);
     if (timer1500) clearTimeout(timer1500);
     if (timer3500) clearTimeout(timer3500);
+    if (timer6000) clearTimeout(timer6000);
+    if (expandRetryTimer) clearTimeout(expandRetryTimer);
     debounceTimer = null;
     timer500 = null;
     timer1500 = null;
     timer3500 = null;
+    timer6000 = null;
+    expandRetryTimer = null;
   }
 
-  function buildFlightMeta(rawUrl) {
+  function buildFlightMeta(rawUrl, doc = typeof document !== 'undefined' ? document : null) {
     const TFS = getTfs();
     if (!TFS) return null;
     try {
       const tfs = new URL(rawUrl).searchParams.get('tfs');
       const summary = tfs ? TFS.extractFlightSummaryFromTfs(tfs) : null;
       if (!summary) return null;
+      const domDetails = doc ? extractBookingFlightTimes(doc, summary) : null;
+      const legStopCounts =
+        domDetails && Array.isArray(domDetails.legStopCounts) && domDetails.legStopCounts.length > 0
+          ? domDetails.legStopCounts
+          : Array.isArray(summary.legStopCounts)
+            ? summary.legStopCounts
+            : [];
       return {
         ...summary,
+        stopsText: (domDetails && domDetails.stopsText) || summary.stopsText || '',
+        legStopCounts,
+        legTimes: (domDetails && domDetails.legTimes) || [],
         bookingUrl: rawUrl
       };
     } catch (_) {
@@ -418,15 +608,565 @@
     }
   }
 
-  function maybeAutoExpandBookingOptions(doc, settings) {
-    const CURR = getCurr();
-    if (expandedForUrl || !settings || settings.autoExpandBookingOptions === false) return false;
-    if (!doc || typeof doc.querySelector !== 'function') return false;
-    const expandBtn = doc.querySelector('[jsname="DDLpqe"] button[jsname="LgbsSe"][aria-expanded="false"]');
-    if (!expandBtn) return false;
-    expandedForUrl = true;
-    CURR.triggerWizClick(expandBtn);
+  function extractDayOffset(arrEl, arrAria) {
+    const textSources = [
+      arrEl ? arrEl.textContent : '',
+      arrEl && arrEl.parentElement ? arrEl.parentElement.textContent : ''
+    ];
+    for (const src of textSources) {
+      const m = String(src || '').match(/\+\s*([1-9]\d*)/);
+      if (m) return `+${m[1]}`;
+    }
+    const aria = String(arrAria || '');
+    if (/次日|第二天|隔天|隔日|next day/i.test(aria)) return '+1';
+    if (/两天后|兩天後|2 days later/i.test(aria)) return '+2';
+    const ariaPlus = aria.match(/\+\s*([1-9]\d*)/);
+    return ariaPlus ? `+${ariaPlus[1]}` : '';
+  }
+
+  function extractBookingFlightTimes(doc, summary) {
+    const gfrs = getGfrs();
+    if (!doc || typeof doc.querySelectorAll !== 'function') return null;
+
+    const legContainers = Array.from(doc.querySelectorAll('[jsname="HSrbLb"]'));
+    const yEl = typeof doc.querySelector === 'function' ? doc.querySelector('[jsname="yELBLe"]') : null;
+    const outboundAttrDate = yEl && yEl.getAttribute ? yEl.getAttribute('data-outbound-date') || '' : '';
+    const inboundAttrDate = yEl && yEl.getAttribute ? yEl.getAttribute('data-inbound-date') || '' : '';
+    const summaryDates = summary && summary.dateText ? String(summary.dateText).split(/\s*\/\s*/) : [];
+
+    const legTimes = [];
+    const domStops = [];
+    const legStopCounts = [];
+
+    legContainers.forEach((legEl, idx) => {
+      if (!legEl || typeof legEl.querySelector !== 'function') return;
+      const depEl =
+        legEl.querySelector('[aria-label^="出发时间"]') ||
+        legEl.querySelector('[aria-label^="出發時間"]') ||
+        legEl.querySelector('[aria-label^="Departure time"]') ||
+        legEl.querySelector('.wtdjmc');
+      const arrEl =
+        legEl.querySelector('[aria-label^="抵达时间"]') ||
+        legEl.querySelector('[aria-label^="抵達時間"]') ||
+        legEl.querySelector('[aria-label^="Arrival time"]') ||
+        legEl.querySelector('.XWcVob');
+
+      const depText = depEl ? gfrs.normalizeSpace(depEl.textContent || '') : '';
+      const arrText = arrEl ? gfrs.normalizeSpace(arrEl.textContent || '') : '';
+      const depMatch = depText.match(/\b(\d{1,2}:\d{2})\b/);
+      const arrMatch = arrText.match(/\b(\d{1,2}:\d{2})\b/);
+
+      const arrAria = arrEl && arrEl.getAttribute ? arrEl.getAttribute('aria-label') || '' : '';
+      const dayOffset = extractDayOffset(arrEl, arrAria);
+
+      const fallbackDate = idx === 0 ? outboundAttrDate : idx === 1 ? inboundAttrDate : '';
+      const date = summaryDates[idx] || fallbackDate || '';
+
+      if (depMatch || arrMatch) {
+        legTimes.push({
+          date,
+          depTime: depMatch ? depMatch[1] : '',
+          arrTime: arrMatch ? arrMatch[1] : '',
+          dayOffset
+        });
+      }
+
+      const legFullText = gfrs.normalizeSpace(legEl.textContent || '');
+      if (/(?:直达|直達|直飞|直飛|Nonstop)/i.test(legFullText)) {
+        domStops.push('直达');
+        legStopCounts.push(0);
+      } else {
+        const stopMatch =
+          legFullText.match(/(?:转机|轉機|经停|經停)\s*(\d+)\s*次/) || legFullText.match(/(\d+)\s*stops?/i);
+        if (stopMatch) {
+          const count = Number(stopMatch[1]);
+          if (Number.isFinite(count) && count >= 0) {
+            domStops.push(count === 0 ? '直达' : `转机${count}次`);
+            legStopCounts.push(count);
+          }
+        }
+      }
+    });
+
+    let stopsText = '';
+    if (domStops.length > 0) {
+      stopsText = domStops.every((s) => s === '直达') ? '直达' : domStops.join(' / ');
+    }
+
+    return { legTimes, stopsText, legStopCounts };
+  }
+
+  /**
+   * Low-coupling fallback to capture city names from [jsname="yELBLe"] or single-pair page title
+   * when the user opened a booking link directly without passing through /search first.
+   */
+  function extractBookingRouteLabels(doc, parsedTfs) {
+    const gfrs = getGfrs();
+    if (!doc || !parsedTfs || !Array.isArray(parsedTfs.legs) || parsedTfs.legs.length === 0) {
+      return [];
+    }
+    const leg0 = parsedTfs.legs[0];
+    if (!leg0 || leg0.origins.length !== 1 || leg0.destinations.length !== 1) return [];
+
+    const cleanName = (raw) =>
+      gfrs
+        .normalizeSpace(raw || '')
+        .replace(/[（(]\s*[A-Za-z]{3}\s*[）)]\s*$/g, '')
+        .trim();
+    const isPlausibleName = (s) => Boolean(s) && s.length <= 20 && !/\d/.test(s) && !/[→⇄]/.test(s);
+
+    const yEl = typeof doc.querySelector === 'function' ? doc.querySelector('[jsname="yELBLe"]') : null;
+    if (yEl && typeof yEl.getAttribute === 'function') {
+      const origAttr = cleanName(yEl.getAttribute('data-origin-city-names'));
+      const destAttr = cleanName(yEl.getAttribute('data-destination-city-names'));
+      if (isPlausibleName(origAttr) && isPlausibleName(destAttr)) {
+        const res = [{ originLabels: [origAttr], destinationLabels: [destAttr] }];
+        if (parsedTfs.tripType === 1 && parsedTfs.legs.length === 2) {
+          res.push({ originLabels: [destAttr], destinationLabels: [origAttr] });
+        }
+        return res;
+      }
+    }
+
+    if (typeof doc.title !== 'string') return [];
+    const title = gfrs.normalizeSpace(doc.title);
+    if (!title) return [];
+
+    const zhMatch = title.match(/(?:^|[·•]\s*)([^·•\-–|—]{1,22}?)\s*(?:至|到|飞往|飛往)\s*([^·•\-–|—]{1,22}?)\s*[-–|—]\s*Google/i);
+    const enMatch = title.match(/(?:^|[·•]\s*)([A-Za-z][A-Za-z .'-]{1,24}?)\s+to\s+([A-Za-z][A-Za-z .'-]{1,24}?)\s*[-–|—]\s*Google/i);
+    const match = zhMatch || enMatch;
+    if (!match) return [];
+
+    const origName = cleanName(match[1]);
+    const destName = cleanName(match[2]);
+    if (!isPlausibleName(origName) || !isPlausibleName(destName)) return [];
+
+    const res = [{ originLabels: [origName], destinationLabels: [destName] }];
+    if (parsedTfs.tripType === 1 && parsedTfs.legs.length === 2) {
+      res.push({ originLabels: [destName], destinationLabels: [origName] });
+    }
+    return res;
+  }
+
+  function isBookingCollapseText(text) {
+    const t = String(text || '').trim();
+    if (!t) return false;
+    return /^(?:收起|隐藏|隱藏|显示更少|顯示更少|view fewer|show fewer|fewer|less|hide|collapse)\b|(?:收起|隐藏|隱藏|更少|較少).*(?:预订|預訂|选项|選項|渠道|管道)|(?:fewer|less|hide)\s*(?:booking\s*)?options?/i.test(
+      t
+    );
+  }
+
+  function isBookingExpandText(text) {
+    const t = String(text || '').trim();
+    if (!t || isBookingCollapseText(t)) return false;
+    return /(?:另外|其他|更多|展开|展開|显示更多|顯示更多|全部).*(?:预订|預訂|选项|選項|渠道|管道)|(?:view|show)\s*(?:all|\d+\s*)?more\s*(?:booking\s*)?options?|\b(?:more|additional)\s+booking\s+options?\b|\b\d+\s+more\s+options?\b/i.test(
+      t
+    );
+  }
+
+  function isBookingToggleLabel(el) {
+    if (!el) return false;
+    const text = `${(el.getAttribute && el.getAttribute('aria-label')) || ''} ${el.textContent || ''}`;
+    return isBookingExpandText(text) || isBookingCollapseText(text) || /预订选项|預訂選項|booking option/i.test(text);
+  }
+
+  function isTargetDisabled(el) {
+    if (!el) return true;
+    if (el.disabled === true) return true;
+    if (el.getAttribute && (el.getAttribute('disabled') !== null || el.getAttribute('aria-disabled') === 'true')) {
+      return true;
+    }
+    return false;
+  }
+
+  function attachTrustedToggleTracker(el) {
+    if (!el || typeof el.addEventListener !== 'function') return false;
+    trustedTrackingAttached = true;
+    if (trackedToggleElements && trackedToggleElements.has(el)) return true;
+    if (trackedToggleElements) trackedToggleElements.add(el);
+
+    const onTrustedInteraction = (e) => {
+      if (!e || !e.isTrusted) return;
+      if (e.type === 'keydown' && e.key !== 'Enter' && e.key !== ' ') return;
+      if (sawExpandedTrueForUrl) {
+        userCollapsedForPage = true;
+      }
+    };
+    el.addEventListener('pointerdown', onTrustedInteraction, true);
+    el.addEventListener('click', onTrustedInteraction, true);
+    el.addEventListener('keydown', onTrustedInteraction, true);
     return true;
+  }
+
+  function hasInteractiveAttrs(el) {
+    if (!el || !el.getAttribute) return false;
+    return (
+      el.getAttribute('jsaction') !== null ||
+      el.getAttribute('role') === 'button' ||
+      el.getAttribute('aria-expanded') !== null ||
+      el.getAttribute('tabindex') !== null
+    );
+  }
+
+  function findFirstVisibleMatch(rootNode, selectors, stopAt) {
+    if (!rootNode || typeof rootNode.querySelectorAll !== 'function') return null;
+    for (const sel of selectors) {
+      const list = Array.from(rootNode.querySelectorAll(sel));
+      for (const el of list) {
+        if (!isNodeOrAncestorHidden(el, stopAt)) return el;
+      }
+    }
+    return null;
+  }
+
+  function collectExpandClickTargets(nKnuw, primaryEl, stopAt) {
+    const targets = [];
+    const seen = new Set();
+    const addTarget = (el) => {
+      if (!el || seen.has(el)) return;
+      if (isTargetDisabled(el)) return;
+      if (isNodeOrAncestorHidden(el, stopAt)) return;
+      seen.add(el);
+      targets.push(el);
+    };
+
+    addTarget(primaryEl);
+    if (nKnuw && typeof nKnuw.querySelectorAll === 'function') {
+      for (const sel of [
+        '[jsname="R5tzVb"]',
+        'button[jsname="LgbsSe"]',
+        'button',
+        '[role="button"]'
+      ]) {
+        for (const el of Array.from(nKnuw.querySelectorAll(sel))) {
+          addTarget(el);
+        }
+      }
+      if (hasInteractiveAttrs(nKnuw) || targets.length === 0) {
+        addTarget(nKnuw);
+      }
+      for (const el of Array.from(nKnuw.querySelectorAll('[jsaction]'))) {
+        addTarget(el);
+      }
+    }
+    return targets;
+  }
+
+  function hasVisibleNikhadRows(searchRoot, stopAt) {
+    if (!searchRoot || typeof searchRoot.querySelectorAll !== 'function') {
+      const single = searchRoot && searchRoot.querySelector ? searchRoot.querySelector('.NIkhAd') : null;
+      if (!single || isNodeOrAncestorHidden(single, stopAt)) return false;
+      const rows = single.querySelectorAll ? Array.from(single.querySelectorAll('.gN1nAc, [jsname="Rt5rob"]')) : [];
+      return rows.some((r) => !isNodeOrAncestorHidden(r, stopAt));
+    }
+    const nikhadList = Array.from(searchRoot.querySelectorAll('.NIkhAd'));
+    for (const nikhad of nikhadList) {
+      if (isNodeOrAncestorHidden(nikhad, stopAt)) continue;
+      const rows = Array.from(nikhad.querySelectorAll('.gN1nAc')).concat(
+        Array.from(nikhad.querySelectorAll('[jsname="Rt5rob"]'))
+      );
+      if (rows.some((r) => !isNodeOrAncestorHidden(r, stopAt))) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function hasHiddenNikhad(searchRoot, stopAt) {
+    if (!searchRoot) return false;
+    const list =
+      typeof searchRoot.querySelectorAll === 'function'
+        ? Array.from(searchRoot.querySelectorAll('.NIkhAd'))
+        : searchRoot.querySelector && searchRoot.querySelector('.NIkhAd')
+          ? [searchRoot.querySelector('.NIkhAd')]
+          : [];
+    return list.some((nikhad) => isNodeOrAncestorHidden(nikhad, stopAt));
+  }
+
+  function findBookingToggleState(doc) {
+    if (!doc || typeof doc.querySelector !== 'function') return null;
+    const container = findActiveBookingContainer(doc);
+    const searchRoot = container || doc;
+    const stopAt = container || (doc.body || null);
+
+    // 1. Prefer Google Flights' dedicated [jsname="nKnuw"] expander footer inside active [jsname="DDLpqe"],
+    // falling back to [jsname="tLYobd"] / [jscontroller="PZ8g7d"] / doc if Google places nKnuw outside DDLpqe
+    let nKnuwNodes =
+      typeof searchRoot.querySelectorAll === 'function'
+        ? Array.from(searchRoot.querySelectorAll('[jsname="nKnuw"]')).filter(
+            (el) => !isInBookingRow(el, stopAt) && !isNodeOrAncestorHidden(el, stopAt)
+          )
+        : [];
+    if (nKnuwNodes.length === 0 && searchRoot !== doc && typeof doc.querySelectorAll === 'function') {
+      const docStop = doc.body || null;
+      nKnuwNodes = Array.from(doc.querySelectorAll('[jsname="tLYobd"] [jsname="nKnuw"]'))
+        .concat(Array.from(doc.querySelectorAll('[jscontroller="PZ8g7d"] [jsname="nKnuw"]')))
+        .filter(
+          (el, idx, arr) =>
+            arr.indexOf(el) === idx && !isInBookingRow(el, docStop) && !isNodeOrAncestorHidden(el, docStop)
+        );
+    }
+
+    for (const nKnuw of nKnuwNodes) {
+      const pzController = typeof nKnuw.closest === 'function' ? nKnuw.closest('[jscontroller="PZ8g7d"]') : null;
+      const nKnuwAria = nKnuw.getAttribute ? nKnuw.getAttribute('aria-expanded') : null;
+      const pzAria = pzController && pzController.getAttribute ? pzController.getAttribute('aria-expanded') : null;
+
+      const expandedTrueEl =
+        findFirstVisibleMatch(
+          nKnuw,
+          [
+            'button[jsname="LgbsSe"][aria-expanded="true"]',
+            'button[aria-expanded="true"]',
+            '[role="button"][aria-expanded="true"]',
+            '[aria-expanded="true"]'
+          ],
+          stopAt
+        ) || (nKnuwAria === 'true' ? nKnuw : pzAria === 'true' ? nKnuw : null);
+
+      if (expandedTrueEl) {
+        return { state: 'expanded', toggleEl: expandedTrueEl, nKnuw, targets: [] };
+      }
+
+      const expandedFalseEl =
+        findFirstVisibleMatch(
+          nKnuw,
+          [
+            'button[jsname="LgbsSe"][aria-expanded="false"]',
+            'button[aria-expanded="false"]',
+            '[role="button"][aria-expanded="false"]',
+            '[aria-expanded="false"]'
+          ],
+          stopAt
+        ) || (nKnuwAria === 'false' ? nKnuw : pzAria === 'false' ? nKnuw : null);
+
+      if (expandedFalseEl) {
+        return {
+          state: 'collapsed',
+          toggleEl: expandedFalseEl,
+          nKnuw,
+          targets: collectExpandClickTargets(nKnuw, expandedFalseEl, stopAt)
+        };
+      }
+    }
+
+    // 2. Structural fallback when [jsname="nKnuw"] lacks aria-expanded attribute
+    // (evaluated BEFORE generic non-nKnuw aria-expanded fallback so unrelated buttons inside DDLpqe cannot hijack nKnuw)
+    if (nKnuwNodes.length > 0) {
+      const nKnuw = nKnuwNodes[0];
+      if (hasVisibleNikhadRows(searchRoot, stopAt)) {
+        return { state: 'expanded', toggleEl: nKnuw, nKnuw, targets: [] };
+      }
+
+      const primaryBtn = findFirstVisibleMatch(
+        nKnuw,
+        ['button[jsname="LgbsSe"]', 'button', '[role="button"]', '[jsname="R5tzVb"]'],
+        stopAt
+      );
+      const labelText = [
+        nKnuw.textContent || '',
+        primaryBtn && primaryBtn.getAttribute ? primaryBtn.getAttribute('aria-label') || '' : ''
+      ].join(' ');
+
+      if (isBookingCollapseText(labelText)) {
+        return { state: 'expanded', toggleEl: primaryBtn || nKnuw, nKnuw, targets: [] };
+      }
+
+      const hasCollapsedSignal =
+        hasHiddenNikhad(searchRoot, stopAt) ||
+        extractCollapsedOptionCount(doc) > 0 ||
+        Boolean(searchRoot.querySelector && searchRoot.querySelector('[data-expandarialabel]')) ||
+        isBookingExpandText(labelText);
+      if (hasCollapsedSignal) {
+        const targets = collectExpandClickTargets(nKnuw, primaryBtn, stopAt);
+        if (targets.length > 0) {
+          return { state: 'collapsed', toggleEl: primaryBtn || nKnuw, nKnuw, targets };
+        }
+      }
+    }
+
+    // 3. Fallback: non-row toggle inside active [jsname="DDLpqe"] (never match row internal buttons!)
+    if (typeof searchRoot.querySelectorAll === 'function') {
+      const nonRowFilter = (el) => !isInBookingRow(el, stopAt) && !isNodeOrAncestorHidden(el, stopAt);
+      const allTrue = [];
+      const allFalse = [];
+      for (const sel of ['button[aria-expanded="true"]', '[role="button"][aria-expanded="true"]']) {
+        for (const el of Array.from(searchRoot.querySelectorAll(sel))) {
+          if (nonRowFilter(el)) allTrue.push(el);
+        }
+      }
+      for (const sel of ['button[aria-expanded="false"]', '[role="button"][aria-expanded="false"]']) {
+        for (const el of Array.from(searchRoot.querySelectorAll(sel))) {
+          if (nonRowFilter(el)) allFalse.push(el);
+        }
+      }
+
+      const labeledFalse = allFalse.find((el) => {
+        const text = `${(el.getAttribute && el.getAttribute('aria-label')) || ''} ${el.textContent || ''}`;
+        return isBookingToggleLabel(el) && !isBookingCollapseText(text);
+      });
+      if (labeledFalse) {
+        return {
+          state: 'collapsed',
+          toggleEl: labeledFalse,
+          nKnuw: null,
+          targets: collectExpandClickTargets(null, labeledFalse, stopAt)
+        };
+      }
+
+      const labeledTrue = allTrue.find(isBookingToggleLabel);
+      if (labeledTrue) {
+        return { state: 'expanded', toggleEl: labeledTrue, nKnuw: null, targets: [] };
+      }
+
+      // Check aria-expanded-less buttons matching booking expand/collapse copy
+      const allButtons = [];
+      for (const sel of ['button', '[role="button"]']) {
+        for (const el of Array.from(searchRoot.querySelectorAll(sel))) {
+          if (nonRowFilter(el)) allButtons.push(el);
+        }
+      }
+      const expandTextBtn = allButtons.find((el) => {
+        const text = `${(el.getAttribute && el.getAttribute('aria-label')) || ''} ${el.textContent || ''}`;
+        return isBookingExpandText(text);
+      });
+      if (expandTextBtn) {
+        return {
+          state: 'collapsed',
+          toggleEl: expandTextBtn,
+          nKnuw: null,
+          targets: collectExpandClickTargets(null, expandTextBtn, stopAt)
+        };
+      }
+      const collapseTextBtn = allButtons.find((el) => {
+        const text = `${(el.getAttribute && el.getAttribute('aria-label')) || ''} ${el.textContent || ''}`;
+        return isBookingCollapseText(text);
+      });
+      if (collapseTextBtn) {
+        return { state: 'expanded', toggleEl: collapseTextBtn, nKnuw: null, targets: [] };
+      }
+
+      if (allFalse.length > 0 && allTrue.length === 0) {
+        return {
+          state: 'collapsed',
+          toggleEl: allFalse[0],
+          nKnuw: null,
+          targets: collectExpandClickTargets(null, allFalse[0], stopAt)
+        };
+      }
+    }
+
+    return null;
+  }
+
+  function resetExpandTracking() {
+    expandAttemptsForUrl = 0;
+    lastExpandAttemptAt = 0;
+    sawExpandedTrueForUrl = false;
+    lastToggleEl = null;
+    lastAttemptedToggleEl = null;
+    lastObservedCurrency = '';
+    userCollapsedForPage = false;
+    trustedTrackingAttached = false;
+    reExpandCount = 0;
+  }
+
+  function maybeAutoExpandBookingOptions(doc, settings, now = Date.now()) {
+    const CURR = getCurr();
+    if (!settings || settings.autoExpandBookingOptions === false) return false;
+    if (!doc || typeof doc.querySelector !== 'function') return false;
+
+    const displayedCurr = CURR.getDisplayedPageCurrency(doc);
+    if (displayedCurr) {
+      if (lastObservedCurrency && lastObservedCurrency !== displayedCurr) {
+        resetExpandTracking();
+      }
+      lastObservedCurrency = displayedCurr;
+    }
+
+    const toggleState = findBookingToggleState(doc);
+    if (!toggleState) return false;
+
+    if (toggleState.nKnuw) attachTrustedToggleTracker(toggleState.nKnuw);
+    if (toggleState.toggleEl) attachTrustedToggleTracker(toggleState.toggleEl);
+
+    if (toggleState.state === 'expanded') {
+      sawExpandedTrueForUrl = true;
+      lastToggleEl = toggleState.toggleEl || null;
+      return false;
+    }
+
+    if (toggleState.state !== 'collapsed' || !toggleState.targets || toggleState.targets.length === 0) {
+      return false;
+    }
+
+    if (sawExpandedTrueForUrl) {
+      if (trustedTrackingAttached) {
+        if (userCollapsedForPage || reExpandCount >= 3) {
+          return false;
+        }
+        // In real DOM, state reverted to collapsed without a trusted user click (e.g. hydration/in-place refresh)
+        reExpandCount += 1;
+        sawExpandedTrueForUrl = false;
+        expandAttemptsForUrl = 0;
+        lastToggleEl = null;
+      } else if (lastToggleEl && isNodeInDoc(doc, lastToggleEl)) {
+        return false;
+      } else {
+        sawExpandedTrueForUrl = false;
+        expandAttemptsForUrl = 0;
+        lastToggleEl = null;
+      }
+    }
+
+    if (lastAttemptedToggleEl && toggleState.toggleEl && lastAttemptedToggleEl !== toggleState.toggleEl) {
+      expandAttemptsForUrl = 0;
+    }
+
+    if (expandAttemptsForUrl >= 8) return false;
+    if (now - lastExpandAttemptAt < 450) return false;
+
+    const targets = toggleState.targets;
+    const attemptIdx = expandAttemptsForUrl;
+    const targetEl = targets[attemptIdx % targets.length];
+    const useSyntheticClickEvent = attemptIdx >= targets.length;
+
+    lastAttemptedToggleEl = toggleState.toggleEl || targetEl;
+    expandAttemptsForUrl += 1;
+    lastExpandAttemptAt = now;
+    CURR.triggerWizClick(targetEl, useSyntheticClickEvent ? { syntheticClickEvent: true } : undefined);
+    return true;
+  }
+
+  function applyBookingDomEnhancements(ctx, doc = document) {
+    const GFRS = getGfrs();
+    if (!ctx || !ctx.isContextValid() || ctx.isScanTab) return;
+    const href = typeof window !== 'undefined' && window.location ? window.location.href : '';
+    if (href && !GFRS.isBookingPageUrl(href)) return;
+
+    if (ctx.isSyncingCurrency()) {
+      if (!expandRetryTimer) {
+        expandRetryTimer = setTimeout(() => {
+          expandRetryTimer = null;
+          if (ctx.isContextValid()) {
+            applyBookingDomEnhancements(ctx, doc);
+          }
+        }, 500);
+      }
+      return;
+    }
+
+    const settings = ctx.getSettings();
+    if (maybeAutoExpandBookingOptions(doc, settings)) {
+      if (expandRetryTimer) clearTimeout(expandRetryTimer);
+      expandRetryTimer = setTimeout(() => {
+        expandRetryTimer = null;
+        if (ctx.isContextValid()) {
+          applyBookingDomEnhancements(ctx, doc);
+        }
+      }, 650);
+    }
+    sortBookingRowsInPlace(doc);
   }
 
   function disconnectObserver() {
@@ -436,42 +1176,43 @@
     }
   }
 
-  function buildTooltip(region, record, settings) {
+  function buildTooltip(ctx, region, record, settings) {
     const lines = [`${region.label} (${region.gl} / ${region.curr})`];
     if (!record) {
-      lines.push('尚未获取该区报价，点击切换到该区查看');
+      lines.push(tMsg(ctx, 'booking_tip_unseen'));
       return lines.join('\n');
     }
 
-    lines.push(`最低价: ${record.primaryText || record.amount}`);
+    lines.push(tMsg(ctx, 'booking_tip_lowest', { price: record.primaryText || record.amount }));
     if (record.secondaryText) {
-      lines.push(`第二货币: ${record.secondaryText}`);
+      lines.push(tMsg(ctx, 'booking_tip_secondary', { price: record.secondaryText }));
     }
     if (record.altDualCurrencyText && record.altDualCurrencyText !== record.secondaryText) {
-      lines.push(`航司双币参考: ${record.altDualCurrencyText}`);
+      lines.push(tMsg(ctx, 'booking_tip_alt_dual', { text: record.altDualCurrencyText }));
     }
     if (record.provider) {
-      lines.push(`渠道: ${record.provider}`);
+      lines.push(tMsg(ctx, 'booking_tip_provider', { provider: record.provider }));
     }
     const optCount = record.maxOptionCount || record.visibleOptionCount || 0;
     if (optCount > 0) {
-      lines.push(
-        `下方报价数: ${optCount} 条 (${record.isComplete ? '完整' : `不足${settings.minBookingOptions}条`})`
-      );
+      const status = record.isComplete
+        ? tMsg(ctx, 'booking_tip_complete')
+        : tMsg(ctx, 'booking_tip_incomplete', { min: settings.minBookingOptions });
+      lines.push(tMsg(ctx, 'booking_tip_options', { count: optCount, status }));
     }
     if (record.previousPrimaryText && record.previousAmount && record.previousAmount !== record.amount) {
-      lines.push(`上次价格: ${record.previousPrimaryText}`);
+      lines.push(tMsg(ctx, 'booking_tip_prev_price', { price: record.previousPrimaryText }));
     }
     if (record.lastPrimaryText && record.lastAmount && record.lastAmount !== record.amount) {
-      lines.push(`最近一次: ${record.lastPrimaryText}`);
+      lines.push(tMsg(ctx, 'booking_tip_last_price', { price: record.lastPrimaryText }));
     }
     if (record.visitCount) {
-      lines.push(`已查询/查看次数: ${record.visitCount}`);
+      lines.push(tMsg(ctx, 'booking_tip_visits', { count: record.visitCount }));
     }
     if (record.lastCheckedAt) {
-      lines.push(`最近记录时间: ${formatTime(record.lastCheckedAt)}`);
+      lines.push(tMsg(ctx, 'booking_tip_last_checked', { time: formatTime(record.lastCheckedAt) }));
     }
-    lines.push('点击切换到该地区页面（若已在当前区则重刷）');
+    lines.push(tMsg(ctx, 'booking_tip_click'));
     return lines.join('\n');
   }
 
@@ -482,20 +1223,33 @@
       onLeave();
       return;
     }
-    if (ctx.isScanTab || isSavingPassive || ctx.isSyncingCurrency()) return;
+    if (ctx.isScanTab) return;
     if (!GFRS.isBookingPageUrl(window.location.href)) return;
 
+    // Expand collapsed options & sort native rows even when URL has no gl param yet
+    applyBookingDomEnhancements(ctx, document);
+
+    if (isSavingPassive || ctx.isSyncingCurrency()) return;
+
     const flightKey = GFRS.getFlightKey(window.location.href);
+    if (!flightKey) return;
     const region = GFRS.getCurrentRegionFromUrl(window.location.href);
-    if (!flightKey || !region.gl) return;
+    const meta = buildFlightMeta(window.location.href, document);
+
+    if (!region.gl) {
+      if (meta && !recordedVisitForUrl && meta.legTimes && meta.legTimes.length > 0) {
+        isSavingPassive = true;
+        try {
+          await GFRS.saveFlightMeta(flightKey, meta);
+          recordedVisitForUrl = true;
+        } finally {
+          isSavingPassive = false;
+        }
+      }
+      return;
+    }
 
     const settings = ctx.getSettings();
-    if (maybeAutoExpandBookingOptions(document, settings)) {
-      setTimeout(() => {
-        if (ctx.isContextValid()) sortBookingRowsInPlace(document);
-      }, 600);
-    }
-    sortBookingRowsInPlace(document);
 
     const displayedCurr = CURR.getDisplayedPageCurrency(document);
     const effectiveCurr = settings.useCurrentPageCurrency
@@ -511,7 +1265,6 @@
     if (!result) return;
 
     const saveKey = GFRS.getRegionKey(region.gl, effectiveCurr);
-    const meta = buildFlightMeta(window.location.href);
     isSavingPassive = true;
     try {
       const incrementVisit = !recordedVisitForUrl;
@@ -541,6 +1294,7 @@
     timer500 = setTimeout(() => capturePassivePrice(ctx), 500);
     timer1500 = setTimeout(() => capturePassivePrice(ctx), 1500);
     timer3500 = setTimeout(() => capturePassivePrice(ctx), 3500);
+    timer6000 = setTimeout(() => capturePassivePrice(ctx), 6000);
 
     const target = document.body || document.documentElement;
     if (target) {
@@ -554,7 +1308,9 @@
       });
       bodyMutationObserver.observe(target, {
         childList: true,
-        subtree: true
+        subtree: true,
+        attributes: true,
+        attributeFilter: ['aria-expanded', 'aria-hidden', 'hidden']
       });
     }
   }
@@ -564,13 +1320,13 @@
     const flightKey = ctx.getFlightKey();
     if (!flightKey) return;
     if (scanState.running) {
-      scanState = { running: false, statusText: '正在停止…', error: false };
+      scanState = { running: false, statusText: tMsg(ctx, 'booking_scan_stopping'), error: false };
       ctx.render();
       await ctx.sendRuntimeMessage({ type: 'STOP_SCAN' });
       return;
     }
 
-    scanState = { running: true, statusText: '准备开始依次查价…', error: false };
+    scanState = { running: true, statusText: tMsg(ctx, 'booking_scan_starting'), error: false };
     ctx.render();
     const currentRegion = ctx.getCurrentRegion();
     const resp = await ctx.sendRuntimeMessage({
@@ -579,15 +1335,17 @@
       flightKey,
       currentRegionKey: currentRegion.key,
       currentDisplayedCurrency: CURR.getDisplayedPageCurrency(document) || currentRegion.curr,
-      meta: buildFlightMeta(window.location.href)
+      language: ctx.getSettings().language,
+      meta: buildFlightMeta(window.location.href, document)
     });
 
     if (!resp || !resp.ok) {
       scanState = {
         running: false,
-        statusText: resp && resp.reason === 'already_running'
-          ? '已有查价任务正在进行中'
-          : '无法启动查价，请刷新页面后重试',
+        statusText:
+          resp && resp.reason === 'already_running'
+            ? tMsg(ctx, 'booking_scan_already_running')
+            : tMsg(ctx, 'booking_scan_start_failed'),
         error: true
       };
       ctx.render();
@@ -598,7 +1356,7 @@
     const GFRS = getGfrs();
     const TFS = getTfs();
     recordedVisitForUrl = false;
-    expandedForUrl = false;
+    resetExpandTracking();
     if (flightChanged) {
       scanState = { running: false, statusText: '', error: false };
     }
@@ -608,7 +1366,7 @@
         const tfs = new URL(window.location.href).searchParams.get('tfs');
         const parsedTfs = tfs ? TFS.parseTfsLocations(tfs) : null;
         if (parsedTfs) {
-          GFRS.recordLocationsFromTfs(parsedTfs, []);
+          GFRS.recordLocationsFromTfs(parsedTfs, extractBookingRouteLabels(document, parsedTfs));
         }
       } catch (_) {}
     }
@@ -624,7 +1382,7 @@
       if (scanResp && scanResp.running) {
         scanState = {
           running: true,
-          statusText: scanResp.statusText || '后台查询中…',
+          statusText: scanResp.statusText || tMsg(ctx, 'booking_scan_in_progress'),
           error: false
         };
       }
@@ -651,10 +1409,10 @@
     const scanBtn = document.createElement('button');
     scanBtn.type = 'button';
     scanBtn.className = scanState.running ? 'gfrs-btn danger' : 'gfrs-btn primary';
-    scanBtn.textContent = scanState.running ? '⏹ 停止' : '🔍 查询各区价格';
+    scanBtn.textContent = scanState.running ? tMsg(ctx, 'booking_stop_btn') : tMsg(ctx, 'booking_scan_btn');
     scanBtn.title = scanState.running
-      ? '停止后台依次查价'
-      : `手动点击后才按配置延时依次查询各启用地区（至少 ${settings.minBookingOptions} 条报价才算完整）`;
+      ? tMsg(ctx, 'booking_stop_title')
+      : tMsg(ctx, 'booking_scan_title', { min: settings.minBookingOptions });
     scanBtn.addEventListener('click', () => handleScanToggle(ctx));
     buttons.push(scanBtn);
 
@@ -662,8 +1420,8 @@
       const clearBtn = document.createElement('button');
       clearBtn.type = 'button';
       clearBtn.className = 'gfrs-btn';
-      clearBtn.textContent = '清空本航';
-      clearBtn.title = '清空当前航班已记录的各区最低价';
+      clearBtn.textContent = tMsg(ctx, 'booking_clear_btn');
+      clearBtn.title = tMsg(ctx, 'booking_clear_title');
       clearBtn.addEventListener('click', async () => {
         const flightKey = ctx.getFlightKey();
         if (!flightKey) return;
@@ -697,11 +1455,12 @@
       const rKey = GFRS.getRegionKey(region.gl, effectiveCurr);
       const isActive = CURR.isRegionActive(settings, currentRegion, region, effectiveCurr);
       const record = flightPrices[rKey];
+      const displayLabel = getRegionLabel(ctx, region);
 
       const pill = document.createElement('button');
       pill.type = 'button';
       pill.className = isActive ? 'gfrs-pill active' : 'gfrs-pill';
-      pill.title = buildTooltip({ ...region, curr: effectiveCurr }, record, settings);
+      pill.title = buildTooltip(ctx, { ...region, label: displayLabel, curr: effectiveCurr }, record, settings);
 
       pill.addEventListener('click', () => {
         ctx.switchToRegion(region, effectiveCurr, isActive);
@@ -712,7 +1471,7 @@
 
       const labelSpan = document.createElement('span');
       labelSpan.className = 'gfrs-pill-label';
-      labelSpan.textContent = region.label;
+      labelSpan.textContent = displayLabel;
 
       const metaSpan = document.createElement('span');
       metaSpan.className = 'gfrs-pill-meta';
@@ -726,7 +1485,7 @@
         if (!record.isComplete) {
           const warnBadge = document.createElement('span');
           warnBadge.className = 'gfrs-badge warn';
-          warnBadge.textContent = `仅${record.maxOptionCount || 1}条`;
+          warnBadge.textContent = tMsg(ctx, 'booking_badge_few', { count: record.maxOptionCount || 1 });
           metaSpan.appendChild(warnBadge);
         } else if (record.visitCount > 0) {
           const countBadge = document.createElement('span');
@@ -749,7 +1508,7 @@
         mainPrice.textContent = record.primaryText;
       } else {
         mainPrice.className = 'gfrs-price-main unseen';
-        mainPrice.textContent = isActive ? '读取中…' : '未查';
+        mainPrice.textContent = isActive ? tMsg(ctx, 'booking_pill_loading') : tMsg(ctx, 'booking_pill_unseen');
       }
       priceRow.appendChild(mainPrice);
 
@@ -769,16 +1528,26 @@
     const hint = document.createElement('div');
     hint.className = 'gfrs-hint';
     const curText = currentRegion.gl && currentRegion.curr
-      ? `当前: ${currentRegion.gl}/${currentRegion.curr}`
-      : '当前未指定地区参数';
-    const modeText = settings.useCurrentPageCurrency ? '同货币模式' : '一国一币';
-    hint.textContent = `${curText} · ${modeText} · 要求 ≥${settings.minBookingOptions}条结果`;
+      ? tMsg(ctx, 'common_current_region', { gl: currentRegion.gl, curr: currentRegion.curr })
+      : tMsg(ctx, 'common_no_region_param');
+    const modeText = settings.useCurrentPageCurrency
+      ? tMsg(ctx, 'booking_mode_same')
+      : tMsg(ctx, 'booking_mode_per_country');
+    hint.textContent = tMsg(ctx, 'booking_hint', {
+      regionText: curText,
+      modeText,
+      min: settings.minBookingOptions
+    });
     body.appendChild(hint);
   }
 
   function onStorageChanged(changes, ctx) {
     const GFRS = getGfrs();
     const flightKey = ctx.getFlightKey();
+    if (changes[GFRS.STORAGE_KEYS.SETTINGS]) {
+      resetExpandTracking();
+      applyBookingDomEnhancements(ctx, document);
+    }
     if (changes[GFRS.STORAGE_KEYS.CACHE] && flightKey) {
       const cache = changes[GFRS.STORAGE_KEYS.CACHE].newValue || {};
       flightPrices = (cache[flightKey] && cache[flightKey].regions) || {};
@@ -832,14 +1601,28 @@
     };
   }
 
+  function onCurrencySynced(ctx) {
+    resetExpandTracking();
+    if (!ctx || !ctx.isContextValid() || ctx.isScanTab) return;
+    if (expandRetryTimer) clearTimeout(expandRetryTimer);
+    expandRetryTimer = setTimeout(() => {
+      expandRetryTimer = null;
+      if (ctx.isContextValid()) {
+        capturePassivePrice(ctx);
+      }
+    }, 650);
+  }
+
   const adapter = {
     id: 'booking',
     priority: 10,
+    supportsCurrencyModeToggle: true,
     match(url, ctx) {
       return getGfrs().isBookingPageUrl(url) && Boolean(ctx && ctx.flightKey);
     },
     onEnter,
     onLeave,
+    onCurrencySynced,
     getHeaderButtons,
     getStatusNotice,
     renderBody,
@@ -851,7 +1634,12 @@
     findBookingRows,
     extractTopSummaryPrice,
     extractCollapsedOptionCount,
-    sortBookingRowsInPlace
+    sortBookingRowsInPlace,
+    maybeAutoExpandBookingOptions,
+    findBookingToggleState,
+    resetExpandTracking,
+    extractBookingRouteLabels,
+    extractBookingFlightTimes
   };
 
   root.GFRS_PAGES = root.GFRS_PAGES || {};

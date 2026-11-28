@@ -1,6 +1,12 @@
 (function (root) {
   'use strict';
 
+  function getI18n() {
+    if (root.GFRS_I18N) return root.GFRS_I18N;
+    if (typeof require === 'function') return require('./i18n.js');
+    return null;
+  }
+
   const STORAGE_KEYS = {
     SETTINGS: 'gfrs_settings',
     CACHE: 'gfrs_cache',
@@ -16,10 +22,10 @@
     { id: 'jp', label: '🇯🇵 日本', gl: 'JP', curr: 'JPY' },
     { id: 'ph', label: '🇵🇭 菲律宾', gl: 'PH', curr: 'PHP' },
     { id: 'us', label: '🇺🇸 美国', gl: 'US', curr: 'USD' },
+    { id: 'tw', label: '🇹🇼 中国台湾', gl: 'TW', curr: 'TWD' },
     { id: 'cn', label: '🇨🇳 中国大陆', gl: 'CN', curr: 'CNY' },
     { id: 'sg', label: '🇸🇬 新加坡', gl: 'SG', curr: 'SGD' },
     { id: 'th', label: '🇹🇭 泰国', gl: 'TH', curr: 'THB' },
-    { id: 'tw', label: '🇹🇼 中国台湾', gl: 'TW', curr: 'TWD' },
     { id: 'gb', label: '🇬🇧 英国', gl: 'GB', curr: 'GBP' },
     { id: 'kr', label: '🇰🇷 韩国', gl: 'KR', curr: 'KRW' },
     { id: 'au', label: '🇦🇺 澳大利亚', gl: 'AU', curr: 'AUD' },
@@ -43,10 +49,6 @@
     autoExpandBookingOptions: true
   };
 
-  function cloneDefaultRegions() {
-    return DEFAULT_SETTINGS.regions.map((item) => ({ ...item }));
-  }
-
   function normalizeSpace(str) {
     if (typeof str !== 'string') return '';
     return str.replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim();
@@ -58,8 +60,20 @@
     return Math.min(max, Math.max(min, num));
   }
 
-  function sanitizeSettings(raw) {
+  function getDefaultRegions(lang) {
+    const I18N = getI18n();
+    if (I18N && typeof I18N.getDefaultRegionsForLanguage === 'function') {
+      return I18N.getDefaultRegionsForLanguage(lang);
+    }
+    return DEFAULT_SETTINGS.regions.map((item) => ({ ...item }));
+  }
+
+  function sanitizeSettings(raw, browserLangOverride) {
+    const I18N = getI18n();
     const src = raw && typeof raw === 'object' ? raw : {};
+    const explicitLang = I18N ? I18N.normalizeLanguage(src.language) : '';
+    const detectedLang = I18N ? I18N.detectDefaultLanguage(browserLangOverride) : 'zh-CN';
+    const language = explicitLang || detectedLang;
     const seenIds = new Set();
     const cleanedRegions = [];
 
@@ -78,19 +92,33 @@
         }
         seenIds.add(id);
 
-        const label = normalizeSpace(String(entry.label || '')) || `${gl} (${curr})`;
+        const rawLabel = normalizeSpace(String(entry.label || ''));
+        const isKnownPreset = I18N ? I18N.isKnownPresetLabel(gl, rawLabel) : false;
+        const customLabel =
+          typeof entry.customLabel === 'boolean'
+            ? entry.customLabel
+            : Boolean(rawLabel) && !isKnownPreset;
+
+        const label = customLabel
+          ? rawLabel || `${gl} (${curr})`
+          : I18N
+            ? I18N.getRegionDisplayLabel({ id, gl, curr, label: rawLabel, customLabel: false }, language)
+            : rawLabel || `${gl} (${curr})`;
+
         cleanedRegions.push({
           id,
           label,
           gl,
           curr,
+          customLabel,
           enabled: entry.enabled !== false
         });
       }
     }
 
     return {
-      regions: cleanedRegions.length > 0 ? cleanedRegions : cloneDefaultRegions(),
+      language,
+      regions: cleanedRegions.length > 0 ? cleanedRegions : getDefaultRegions(language),
       betweenRegionsDelayMs: Math.round(
         clampNumber(src.betweenRegionsDelayMs, 1500, 60000, DEFAULT_SETTINGS.betweenRegionsDelayMs)
       ),
@@ -116,9 +144,17 @@
     };
   }
 
-  function validateRegionDrafts(regions, useCurrentPageCurrency) {
+  function validateRegionDrafts(regions, useCurrentPageCurrency, lang) {
+    const I18N = getI18n();
+    const activeLang = (I18N && (I18N.normalizeLanguage(lang) || I18N.detectDefaultLanguage())) || 'en';
+    const fail = (errorCode, fallbackMsg) => ({
+      ok: false,
+      errorCode,
+      error: I18N ? I18N.t(activeLang, errorCode) : fallbackMsg
+    });
+
     if (!Array.isArray(regions) || regions.length === 0) {
-      return { ok: false, error: '至少需要保留 1 个国家/货币组合' };
+      return fail('errors_regions_min_one', '至少需要保留 1 个国家/货币组合');
     }
 
     const fallbackCurr =
@@ -131,14 +167,14 @@
       const gl = String((r && r.gl) || '').trim().toUpperCase();
       let curr = String((r && r.curr) || '').trim().toUpperCase();
       if (!gl) {
-        return { ok: false, error: '存在空的国家代码 (gl)，请填写完整后再保存' };
+        return fail('errors_region_empty_gl', '存在空的国家代码 (gl)，请填写完整后再保存');
       }
       if (!curr) {
         if (!useCurrentPageCurrency) {
-          return {
-            ok: false,
-            error: '存在空的国家代码 (gl) 或货币代码 (curr)，请填写完整后再保存'
-          };
+          return fail(
+            'errors_region_empty_curr',
+            '存在空的国家代码 (gl) 或货币代码 (curr)，请填写完整后再保存'
+          );
         }
         curr = fallbackCurr;
       }
@@ -147,7 +183,7 @@
 
     const enabledCount = prepared.filter((r) => r.enabled !== false).length;
     if (enabledCount === 0) {
-      return { ok: false, error: '请至少勾选启用 1 个国家/货币组合' };
+      return fail('errors_regions_none_enabled', '请至少勾选启用 1 个国家/货币组合');
     }
 
     return { ok: true, regions: prepared };
@@ -453,6 +489,17 @@
       routeText: normalizeSpace(next.routeText || '') || prev.routeText || '',
       dateText: normalizeSpace(next.dateText || '') || prev.dateText || '',
       flightText: normalizeSpace(next.flightText || '') || prev.flightText || '',
+      stopsText: normalizeSpace(next.stopsText || '') || prev.stopsText || '',
+      legStopCounts: Array.isArray(next.legStopCounts) && next.legStopCounts.length > 0
+        ? next.legStopCounts.map((n) => Number(n)).filter((n) => Number.isFinite(n) && n >= 0)
+        : Array.isArray(prev.legStopCounts)
+          ? prev.legStopCounts
+          : [],
+      legTimes: Array.isArray(next.legTimes) && next.legTimes.length > 0
+        ? next.legTimes
+        : Array.isArray(prev.legTimes)
+          ? prev.legTimes
+          : [],
       tripType: Number.isFinite(Number(next.tripType)) ? Number(next.tripType) : prev.tripType || 2,
       originCodes: Array.isArray(next.originCodes) && next.originCodes.length > 0
         ? next.originCodes
@@ -489,11 +536,38 @@
     });
   }
 
+  async function saveFlightMeta(flightKey, incomingMeta) {
+    if (!flightKey || !incomingMeta) return null;
+    return enqueueStorageWrite(async () => {
+      const data = await storageGet([STORAGE_KEYS.CACHE]);
+      const cache = data[STORAGE_KEYS.CACHE] && typeof data[STORAGE_KEYS.CACHE] === 'object'
+        ? { ...data[STORAGE_KEYS.CACHE] }
+        : {};
+      const existingFlight = cache[flightKey] && typeof cache[flightKey] === 'object'
+        ? cache[flightKey]
+        : { updatedAt: 0, regions: {} };
+      const meta = mergeFlightMeta(existingFlight.meta, incomingMeta);
+      if (!meta) return null;
+      cache[flightKey] = {
+        updatedAt: Date.now(),
+        meta,
+        regions: existingFlight.regions || {}
+      };
+      await storageSet({ [STORAGE_KEYS.CACHE]: pruneCache(cache) });
+      return meta;
+    });
+  }
+
   async function loadAllCachedFlights() {
     const data = await storageGet([STORAGE_KEYS.CACHE]);
     const cache = data[STORAGE_KEYS.CACHE] || {};
     return Object.entries(cache)
-      .filter(([, entry]) => entry && typeof entry === 'object' && entry.regions && Object.keys(entry.regions).length > 0)
+      .filter(([, entry]) => {
+        if (!entry || typeof entry !== 'object') return false;
+        const hasRegions = entry.regions && Object.keys(entry.regions).length > 0;
+        const hasMeta = entry.meta && typeof entry.meta === 'object' && Boolean(entry.meta.routeText);
+        return hasRegions || hasMeta;
+      })
       .map(([flightKey, entry]) => ({
         flightKey,
         updatedAt: Number(entry.updatedAt) || 0,
@@ -647,6 +721,7 @@
     MAX_SEARCH_LOCATIONS_PER_SIDE,
     PRESET_REGIONS,
     DEFAULT_SETTINGS,
+    getDefaultRegions,
     normalizeSpace,
     sanitizeSettings,
     validateRegionDrafts,
@@ -667,6 +742,7 @@
     loadFlightPrices,
     loadAllCachedFlights,
     saveRegionPrice,
+    saveFlightMeta,
     clearFlightPrices,
     deleteCachedFlight,
     clearAllCache,

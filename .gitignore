@@ -27,3 +27,5 @@ Desktop.ini
 .idea/
 .env
 .env.*
+.agents/
+skills-lock.json

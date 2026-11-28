@@ -10,6 +10,12 @@ const require = createRequire(import.meta.url);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 const rootDir = path.resolve(__dirname, '..');
+const I18N = require(path.join(rootDir, 'i18n.js'));
+I18N.setCatalogs({
+  en: JSON.parse(fs.readFileSync(path.join(rootDir, '_locales/en/messages.json'), 'utf8')),
+  'zh-CN': JSON.parse(fs.readFileSync(path.join(rootDir, '_locales/zh_CN/messages.json'), 'utf8')),
+  'zh-TW': JSON.parse(fs.readFileSync(path.join(rootDir, '_locales/zh_TW/messages.json'), 'utf8'))
+});
 const GFRS = require(path.join(rootDir, 'shared.js'));
 const TFS = require(path.join(rootDir, 'tfs.js'));
 const CURR = require(path.join(rootDir, 'currency.js'));
@@ -901,6 +907,44 @@ async function runAsyncTests() {
 
   passed += 1;
   console.log('PASS: footer currency reader, dialog switcher, and common currency mode helpers');
+
+  // Test shared.saveFlightMeta persists meta-only flight entries even without region gl
+  const mem = {};
+  globalThis.chrome = {
+    runtime: { id: 'test-id', lastError: null },
+    storage: {
+      local: {
+        get(keys, cb) {
+          const out = {};
+          const list = Array.isArray(keys) ? keys : [keys];
+          for (const k of list) out[k] = mem[k];
+          cb(out);
+        },
+        set(obj, cb) {
+          Object.assign(mem, obj);
+          if (cb) cb();
+        }
+      }
+    }
+  };
+  try {
+    await GFRS.saveFlightMeta('flight_meta_only', {
+      routeText: 'DMK→KBV',
+      stopsText: '直达',
+      dateText: '2027-05-01',
+      legTimes: [{ date: '2027-05-01', depTime: '06:45', arrTime: '07:55', dayOffset: '' }],
+      bookingUrl: 'https://www.google.com/travel/flights/booking?tfs=abc'
+    });
+    const list = await GFRS.loadAllCachedFlights();
+    assert.equal(list.length, 1);
+    assert.equal(list[0].flightKey, 'flight_meta_only');
+    assert.equal(list[0].meta.stopsText, '直达');
+    assert.equal(list[0].meta.legTimes[0].depTime, '06:45');
+    passed += 1;
+    console.log('PASS: shared saveFlightMeta persists meta-only flight entries for history list');
+  } finally {
+    delete globalThis.chrome;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -1008,6 +1052,7 @@ test('tfs extractFlightSummaryFromTfs decodes route, date, and flight number cle
   assert.equal(summary.routeText, 'DMK→KBV');
   assert.equal(summary.dateText, '2027-05-01');
   assert.equal(summary.flightText, 'SL800');
+  assert.equal(summary.stopsText, '直达');
   assert.deepEqual(summary.originCodes, ['DMK']);
   assert.deepEqual(summary.destinationCodes, ['KBV']);
 
@@ -1080,6 +1125,410 @@ test('sortBookingRowsInPlace reorders rows across split Google containers using 
   assert.equal(vuq8w.getAttribute('data-gfrs-contents'), null);
 });
 
+test('booking maybeAutoExpandBookingOptions retries safely after failed hydration and respects manual collapse', () => {
+  BOOKING_PAGE.resetExpandTracking();
+  let clickCount = 0;
+  const toggleBtn = el('button', {
+    jsname: 'LgbsSe',
+    'aria-expanded': 'false',
+    'aria-label': '展开其他 5 项预订选项'
+  });
+  toggleBtn._onClick = () => {
+    clickCount += 1;
+    // Simulate 1st attempt firing before framework hydration; 2nd attempt succeeds
+    if (clickCount >= 2) {
+      toggleBtn.setAttribute('aria-expanded', 'true');
+    }
+  };
+  const doc = el('div', { class: 'page' }, [
+    el('div', { jsname: 'DDLpqe' }, [
+      el('div', { jsname: 'nKnuw' }, [toggleBtn])
+    ])
+  ]);
+
+  const settings = { autoExpandBookingOptions: true };
+  // Attempt 1 at t=1000
+  assert.equal(BOOKING_PAGE.maybeAutoExpandBookingOptions(doc, settings, 1000), true);
+  assert.equal(clickCount, 1);
+  // Cooldown blocks immediate re-click within 450ms
+  assert.equal(BOOKING_PAGE.maybeAutoExpandBookingOptions(doc, settings, 1200), false);
+  // Attempt 2 at t=1600 succeeds and sets aria-expanded="true"
+  assert.equal(BOOKING_PAGE.maybeAutoExpandBookingOptions(doc, settings, 1600), true);
+  assert.equal(clickCount, 2);
+  // Now sawExpandedTrueForUrl becomes true when checking expanded state
+  assert.equal(BOOKING_PAGE.maybeAutoExpandBookingOptions(doc, settings, 2200), false);
+  // If user manually collapses back to false, helper must NOT force-open again
+  toggleBtn.setAttribute('aria-expanded', 'false');
+  assert.equal(BOOKING_PAGE.maybeAutoExpandBookingOptions(doc, settings, 3000), false);
+  assert.equal(clickCount, 2);
+});
+
+test('booking maybeAutoExpandBookingOptions ignores row buttons, hidden stale DDLpqe, and cycles to R5tzVb/nKnuw', () => {
+  BOOKING_PAGE.resetExpandTracking();
+  let rowBtnClicked = 0;
+  let r5Clicked = 0;
+
+  const rowWithOwnToggle = buildBookingRow({
+    provider: 'Thai Lion Air',
+    primaryText: 'JP¥13,611',
+    primaryAria: '13611 日元',
+    optionIndex: 0
+  });
+  const rowAccordionBtn = el('button', { jsname: 'LgbsSe', 'aria-expanded': 'true' }, '行李详情');
+  rowAccordionBtn._onClick = () => {
+    rowBtnClicked += 1;
+  };
+  rowWithOwnToggle.appendChild(rowAccordionBtn);
+
+  const innerBtn = el('button', {
+    jsname: 'LgbsSe',
+    'aria-expanded': 'false',
+    'aria-label': '另外 5 个预订选项'
+  });
+  const r5Label = el('span', { jsname: 'R5tzVb' }, '另外 5 个预订选项');
+  r5Label._onClick = () => {
+    r5Clicked += 1;
+    innerBtn.setAttribute('aria-expanded', 'true');
+  };
+
+  const staleHiddenContainer = el('div', { jsname: 'DDLpqe', 'aria-hidden': 'true' }, [
+    el('div', { jsname: 'nKnuw' }, [
+      el('button', { jsname: 'LgbsSe', 'aria-expanded': 'true' }, 'stale')
+    ])
+  ]);
+
+  const activeContainer = el('div', { jsname: 'DDLpqe' }, [
+    el('div', { class: 'q0q6Ub RbR6Df', 'data-expandarialabel': '另外 5 个预订选项' }, [
+      el('div', { jsslot: '' }, [el('div', { class: 'AnvSgb' }, [rowWithOwnToggle])]),
+      el('div', { class: 'AZtKSc', jsname: 'nKnuw', jsaction: 'click:toggle' }, [
+        innerBtn,
+        r5Label
+      ])
+    ])
+  ]);
+
+  const doc = el('div', { class: 'page' }, [staleHiddenContainer, activeContainer]);
+  const settings = { autoExpandBookingOptions: true };
+
+  // Attempt 1 clicks innerBtn (does not expand in this mock), must ignore rowAccordionBtn & staleHiddenContainer
+  assert.equal(BOOKING_PAGE.maybeAutoExpandBookingOptions(doc, settings, 1000), true);
+  assert.equal(rowBtnClicked, 0);
+  assert.equal(r5Clicked, 0);
+
+  // Attempt 2 cycles to R5tzVb label trigger and succeeds
+  assert.equal(BOOKING_PAGE.maybeAutoExpandBookingOptions(doc, settings, 1600), true);
+  assert.equal(r5Clicked, 1);
+  assert.equal(BOOKING_PAGE.maybeAutoExpandBookingOptions(doc, settings, 2200), false);
+
+  // If Google Flights re-renders a brand-new nKnuw toggle node (e.g. after currency change), it MUST expand again
+  const newBtn = el('button', { jsname: 'LgbsSe', 'aria-expanded': 'false', 'aria-label': '另外 4 个预订选项' });
+  let newClicked = 0;
+  newBtn._onClick = () => {
+    newClicked += 1;
+    newBtn.setAttribute('aria-expanded', 'true');
+  };
+  const freshDoc = el('div', { class: 'page' }, [
+    el('div', { jsname: 'DDLpqe' }, [
+      el('div', { jsname: 'nKnuw' }, [newBtn])
+    ])
+  ]);
+  assert.equal(BOOKING_PAGE.maybeAutoExpandBookingOptions(freshDoc, settings, 2800), true);
+  assert.equal(newClicked, 1);
+});
+
+test('booking maybeAutoExpandBookingOptions supports role=button and aria-expanded-less NIkhAd fallback', () => {
+  BOOKING_PAGE.resetExpandTracking();
+  let roleBtnClicks = 0;
+  const roleToggle = el('div', {
+    role: 'button',
+    'aria-expanded': 'false',
+    'aria-label': 'View 3 more booking options'
+  });
+  roleToggle._onClick = () => {
+    roleBtnClicks += 1;
+    roleToggle.setAttribute('aria-expanded', 'true');
+  };
+  const docRole = el('div', { class: 'page' }, [
+    el('div', { jsname: 'DDLpqe' }, [
+      el('div', { jsname: 'nKnuw' }, [roleToggle])
+    ])
+  ]);
+  assert.equal(BOOKING_PAGE.maybeAutoExpandBookingOptions(docRole, { autoExpandBookingOptions: true }, 1000), true);
+  assert.equal(roleBtnClicks, 1);
+
+  // Fallback when aria-expanded is absent but .NIkhAd is hidden and data-expandarialabel is present
+  BOOKING_PAGE.resetExpandTracking();
+  let fallbackClicks = 0;
+  const hiddenSlot = el('div', { class: 'NIkhAd', style: { display: 'none' } }, [
+    buildBookingRow({ provider: 'Gotogate', primaryText: 'JP¥12,000', primaryAria: '12000 日元', optionIndex: 3 })
+  ]);
+  // Override MockElement constructor style prop properly
+  hiddenSlot.style.display = 'none';
+  const fallbackBtn = el('button', { jsname: 'LgbsSe' }, '另外 3 个预订选项');
+  fallbackBtn._onClick = () => {
+    fallbackClicks += 1;
+    hiddenSlot.style.display = '';
+  };
+  const docFallback = el('div', { class: 'page' }, [
+    el('div', { jsname: 'DDLpqe' }, [
+      el('div', { class: 'q0q6Ub RbR6Df', 'data-expandarialabel': '另外 3 个预订选项' }, [
+        hiddenSlot,
+        el('div', { jsname: 'nKnuw' }, [fallbackBtn])
+      ])
+    ])
+  ]);
+  assert.equal(BOOKING_PAGE.maybeAutoExpandBookingOptions(docFallback, { autoExpandBookingOptions: true }, 2000), true);
+  assert.equal(fallbackClicks, 1);
+  // Once hiddenSlot becomes visible, it must recognize expanded state and NOT click again
+  assert.equal(BOOKING_PAGE.maybeAutoExpandBookingOptions(docFallback, { autoExpandBookingOptions: true }, 2600), false);
+  assert.equal(fallbackClicks, 1);
+});
+
+test('sortBookingRowsInPlace keeps footer toggle at bottom even for high-value currencies (VND/IDR) and keeps header before rows', () => {
+  const rowExpensive = buildBookingRow({
+    provider: 'Vietnam Airlines',
+    primaryText: 'VND 15,000,000',
+    primaryAria: '15000000 越南盾',
+    optionIndex: 0
+  });
+  const rowCheaper = buildBookingRow({
+    provider: 'VietJet',
+    primaryText: 'VND 12,500,000',
+    primaryAria: '12500000 越南盾',
+    optionIndex: 1
+  });
+  const headerBanner = el('div', { class: 'header-banner' }, '预订提示');
+  const footerToggle = el('div', { class: 'AZtKSc', jsname: 'nKnuw' }, '收起');
+  const q0q6Ub = el('div', { class: 'q0q6Ub' }, [
+    headerBanner,
+    el('div', { jsslot: '' }, [el('div', { class: 'AnvSgb' }, [rowExpensive])]),
+    el('div', { class: 'NIkhAd', jsslot: '' }, [el('div', { class: 'VUq8W' }, [rowCheaper])]),
+    footerToggle
+  ]);
+  const doc = el('div', { class: 'page' }, [el('div', { jsname: 'DDLpqe' }, [q0q6Ub])]);
+
+  const res = BOOKING_PAGE.sortBookingRowsInPlace(doc);
+  assert.equal(res.sorted, true);
+  assert.ok(Number(rowCheaper.style.order) < Number(rowExpensive.style.order));
+  assert.ok(Number(rowExpensive.style.order) < Number(footerToggle.style.order));
+  assert.equal(headerBanner.style.order || '', '');
+});
+
+test('booking maybeAutoExpandBookingOptions ignores unrelated aria-expanded=true info buttons and handles lazy nKnuw & multi-DDLpqe', () => {
+  BOOKING_PAGE.resetExpandTracking();
+  let unrelatedClicks = 0;
+  let lazyExpandClicks = 0;
+
+  const unrelatedInfoBtn = el('button', { 'aria-expanded': 'true', 'aria-label': '了解预订选项的排名方式' }, '排名说明');
+  unrelatedInfoBtn._onClick = () => {
+    unrelatedClicks += 1;
+  };
+  const lazyBtn = el('button', { jsname: 'LgbsSe' }, '另外 4 个预订选项');
+  lazyBtn._onClick = () => {
+    lazyExpandClicks += 1;
+  };
+
+  // No .NIkhAd and no data-expandarialabel yet (lazy-loaded on click)
+  const docLazy = el('div', { class: 'page' }, [
+    el('div', { jsname: 'DDLpqe' }, [
+      unrelatedInfoBtn,
+      el('div', { class: 'AnvSgb' }, [
+        buildBookingRow({ provider: 'Airline A', primaryText: 'JP¥15,000', primaryAria: '15000 日元', optionIndex: 0 })
+      ]),
+      el('div', { jsname: 'nKnuw' }, [lazyBtn])
+    ])
+  ]);
+
+  assert.equal(BOOKING_PAGE.maybeAutoExpandBookingOptions(docLazy, { autoExpandBookingOptions: true }, 1000), true);
+  assert.equal(unrelatedClicks, 0);
+  assert.equal(lazyExpandClicks, 1);
+
+  // Multiple visible DDLpqe containers (first empty, second active with non-nKnuw button lacking aria-expanded)
+  BOOKING_PAGE.resetExpandTracking();
+  let nonNKnuwClicks = 0;
+  const nonNKnuwBtn = el('button', { jsname: 'LgbsSe' }, 'View 3 more booking options');
+  nonNKnuwBtn._onClick = () => {
+    nonNKnuwClicks += 1;
+  };
+  const docMultiDdl = el('div', { class: 'page' }, [
+    el('div', { jsname: 'DDLpqe' }, []),
+    el('div', { jsname: 'DDLpqe' }, [
+      el('div', { class: 'AnvSgb' }, [
+        buildBookingRow({ provider: 'Airline A', primaryText: 'JP¥15,000', primaryAria: '15000 日元', optionIndex: 0 })
+      ]),
+      nonNKnuwBtn
+    ])
+  ]);
+  assert.equal(BOOKING_PAGE.maybeAutoExpandBookingOptions(docMultiDdl, { autoExpandBookingOptions: true }, 2000), true);
+  assert.equal(nonNKnuwClicks, 1);
+});
+
+test('booking handles display:contents rects, hidden VUq8W inside NIkhAd, wrapper trailing pin, and collapse cleanup', () => {
+  const prevGetComputedStyle = globalThis.getComputedStyle;
+  try {
+    const rowTop = buildBookingRow({
+      provider: 'Expensive Air',
+      primaryText: 'JP¥18,000',
+      primaryAria: '18000 日元',
+      optionIndex: 0
+    });
+    const rowFoldLow = buildBookingRow({
+      provider: 'Budget OTA',
+      primaryText: 'JP¥8,900',
+      primaryAria: '8900 日元',
+      optionIndex: 4
+    });
+    const nikhadDisclaimer = el('div', { class: 'disclaimer' }, '价格含税');
+
+    const vuq8w = el('div', { class: 'VUq8W', style: { display: 'none' } }, [rowFoldLow]);
+    vuq8w.style.display = 'none';
+    const nikhad = el('div', { class: 'NIkhAd' }, [vuq8w, nikhadDisclaimer]);
+    const toggleBtn = el('button', { jsname: 'LgbsSe', 'aria-expanded': 'false' }, '另外 1 个预订选项');
+    const nKnuw = el('div', { jsname: 'nKnuw' }, [toggleBtn]);
+    nKnuw.getBoundingClientRect = () => ({ width: 0, height: 0, top: 0, left: 0 });
+    nKnuw.setAttribute('data-display-contents', '1');
+
+    const q0q6Ub = el('div', { class: 'q0q6Ub' }, [
+      el('div', { jsslot: '' }, [
+        el('div', { class: 'AnvSgb' }, [
+          rowTop,
+          buildBookingRow({ provider: 'Mid OTA', primaryText: 'JP¥12,000', primaryAria: '12000 日元', optionIndex: 1 })
+        ])
+      ]),
+      nikhad,
+      nKnuw
+    ]);
+    const doc = el('div', { class: 'page' }, [el('div', { jsname: 'DDLpqe' }, [q0q6Ub])]);
+
+    globalThis.getComputedStyle = (node) => {
+      if (node.getAttribute && node.getAttribute('data-display-contents') === '1') {
+        return { display: 'contents', visibility: 'visible', overflow: 'visible', overflowY: 'visible' };
+      }
+      if (node.style && node.style.display === 'none') {
+        return { display: 'none', visibility: 'visible', overflow: 'visible', overflowY: 'visible' };
+      }
+      return {
+        display: (node.style && node.style.display) || 'block',
+        visibility: 'visible',
+        overflow: 'visible',
+        overflowY: 'visible'
+      };
+    };
+
+    // Even though nKnuw has display:contents (height:0 rect) and NIkhAd itself isn't hidden,
+    // hidden VUq8W inside NIkhAd means toggle MUST be detected as collapsed (not expanded),
+    // both with aria-expanded="false" and without aria-expanded
+    const stateBefore = BOOKING_PAGE.findBookingToggleState(doc);
+    assert.ok(stateBefore);
+    assert.equal(stateBefore.state, 'collapsed');
+
+    toggleBtn.removeAttribute('aria-expanded');
+    const stateNoAria = BOOKING_PAGE.findBookingToggleState(doc);
+    assert.ok(stateNoAria);
+    assert.equal(stateNoAria.state, 'collapsed');
+    toggleBtn.setAttribute('aria-expanded', 'false');
+
+    // Expand VUq8W & toggle -> lowest-price row inside NIkhAd moves to top, nikhadDisclaimer pinned to bottom
+    vuq8w.style.display = '';
+    toggleBtn.setAttribute('aria-expanded', 'true');
+    const sortedRes = BOOKING_PAGE.sortBookingRowsInPlace(doc);
+    assert.equal(sortedRes.sorted, true);
+    assert.equal(sortedRes.count, 3);
+    assert.ok(Number(rowFoldLow.style.order) < Number(rowTop.style.order));
+    assert.equal(nikhadDisclaimer.style.order, '999999');
+    assert.equal(nikhad.getAttribute('data-gfrs-contents'), '1');
+
+    // When toggle collapses back, stale data-gfrs-contents on NIkhAd must be cleared
+    toggleBtn.setAttribute('aria-expanded', 'false');
+    vuq8w.style.display = 'none';
+    const collapsedRes = BOOKING_PAGE.sortBookingRowsInPlace(doc);
+    assert.equal(collapsedRes.sorted, true);
+    assert.equal(collapsedRes.count, 2);
+    assert.equal(nikhad.getAttribute('data-gfrs-contents'), null);
+    assert.equal(nikhad.style.display, '');
+  } finally {
+    globalThis.getComputedStyle = prevGetComputedStyle;
+  }
+});
+
+test('booking trusted collapse tracking distinguishes in-place framework reset & currency change, and triggerWizClick dispatches PointerEvent', () => {
+  BOOKING_PAGE.resetExpandTracking();
+  const prevPointerEvent = globalThis.PointerEvent;
+  const prevMouseEvent = globalThis.MouseEvent;
+  try {
+    const dispatched = [];
+    class FakeMouseEvent {
+      constructor(type, init = {}) {
+        this.type = type;
+        Object.assign(this, init);
+      }
+    }
+    class FakePointerEvent extends FakeMouseEvent {}
+    globalThis.MouseEvent = FakeMouseEvent;
+    globalThis.PointerEvent = FakePointerEvent;
+
+    const listeners = new Map();
+    let expandClicks = 0;
+    const toggleBtn = el('button', { jsname: 'LgbsSe', 'aria-expanded': 'false', 'aria-label': '另外 2 个预订选项' });
+    toggleBtn.getBoundingClientRect = () => ({ left: 100, top: 200, width: 80, height: 32 });
+    toggleBtn.addEventListener = (type, fn) => {
+      if (!listeners.has(type)) listeners.set(type, []);
+      listeners.get(type).push(fn);
+    };
+    toggleBtn.dispatchEvent = (ev) => {
+      dispatched.push(ev);
+      return true;
+    };
+    toggleBtn._onClick = () => {
+      expandClicks += 1;
+      toggleBtn.setAttribute('aria-expanded', 'true');
+    };
+
+    const currSpan = el('span', { jsname: 'nxRoyb' }, 'JPY');
+    const doc = el('div', { class: 'page' }, [
+      el('div', { jsname: 'DDLpqe' }, [el('div', { jsname: 'nKnuw' }, [toggleBtn])]),
+      el('button', { jsname: 'z2Jm1b', 'aria-label': '币种 JPY' }, [currSpan])
+    ]);
+
+    const settings = { autoExpandBookingOptions: true };
+    // 1. Initial auto-expand
+    assert.equal(BOOKING_PAGE.maybeAutoExpandBookingOptions(doc, settings, 1000), true);
+    assert.equal(expandClicks, 1);
+    assert.equal(BOOKING_PAGE.maybeAutoExpandBookingOptions(doc, settings, 1600), false);
+
+    // 2. Framework resets aria-expanded="false" in-place WITHOUT trusted user click -> MUST re-expand!
+    toggleBtn.setAttribute('aria-expanded', 'false');
+    assert.equal(BOOKING_PAGE.maybeAutoExpandBookingOptions(doc, settings, 2200), true);
+    assert.equal(expandClicks, 2);
+    assert.equal(BOOKING_PAGE.maybeAutoExpandBookingOptions(doc, settings, 2800), false);
+
+    // 3. Trusted user click collapses toggle -> MUST NOT re-expand!
+    for (const fn of listeners.get('click') || []) {
+      fn({ isTrusted: true, type: 'click' });
+    }
+    toggleBtn.setAttribute('aria-expanded', 'false');
+    assert.equal(BOOKING_PAGE.maybeAutoExpandBookingOptions(doc, settings, 3400), false);
+    assert.equal(expandClicks, 2);
+
+    // 4. Currency changes in-place (JPY -> HKD) -> MUST reset and auto-expand again!
+    currSpan._ownText = 'HKD';
+    assert.equal(BOOKING_PAGE.maybeAutoExpandBookingOptions(doc, settings, 4000), true);
+    assert.equal(expandClicks, 3);
+
+    // 5. Verify triggerWizClick syntheticClickEvent dispatches PointerEvent('click') with coordinates
+    dispatched.length = 0;
+    CURR.triggerWizClick(toggleBtn, { syntheticClickEvent: true });
+    const clickEv = dispatched.find((e) => e.type === 'click');
+    assert.ok(clickEv instanceof FakePointerEvent);
+    assert.equal(clickEv.clientX, 140);
+    assert.equal(clickEv.clientY, 216);
+    assert.equal(clickEv.detail, 1);
+  } finally {
+    globalThis.PointerEvent = prevPointerEvent;
+    globalThis.MouseEvent = prevMouseEvent;
+  }
+});
+
 test('search filterCachedFlights matches related routes bi-directionally and respects mode=all', () => {
   const flights = [
     {
@@ -1131,6 +1580,268 @@ test('search filterCachedFlights matches related routes bi-directionally and res
     legs: [{ origins: [{ type: 2, code: '/m/02j9z' }], destinations: [{ type: 2, code: '/m/07dfk' }] }]
   };
   assert.equal(SEARCH_PAGE.filterCachedFlights(flights, tfsAllMid, 'related').length, 4);
+});
+
+test('search formatRouteTextWithLabels combines city names with IATA codes cleanly', () => {
+  const labels = {
+    '1|DMK': '曼谷',
+    '1|KBV': '甲米 (KBV)',
+    '1|BKK': 'Bangkok'
+  };
+  assert.equal(
+    SEARCH_PAGE.formatRouteTextWithLabels('DMK→KBV', labels),
+    '曼谷DMK→甲米KBV'
+  );
+  assert.equal(
+    SEARCH_PAGE.formatRouteTextWithLabels('DMK⇄KBV', labels),
+    '曼谷DMK⇄甲米KBV'
+  );
+  assert.equal(
+    SEARCH_PAGE.formatRouteTextWithLabels('DMK→SIN · BKK→KBV', labels),
+    '曼谷DMK→SIN · Bangkok BKK→甲米KBV'
+  );
+});
+
+test('booking extractBookingRouteLabels parses clean route city names from page title when available', () => {
+  const parsedSingle = {
+    tripType: 2,
+    legs: [{ origins: [{ type: 1, code: 'DMK' }], destinations: [{ type: 1, code: 'KBV' }] }]
+  };
+  assert.deepEqual(
+    BOOKING_PAGE.extractBookingRouteLabels({ title: '2027年5月1日 · 曼谷至甲米 - Google 机票' }, parsedSingle),
+    [{ originLabels: ['曼谷'], destinationLabels: ['甲米'] }]
+  );
+  assert.deepEqual(
+    BOOKING_PAGE.extractBookingRouteLabels({ title: 'Tokyo to Osaka - Google Flights' }, parsedSingle),
+    [{ originLabels: ['Tokyo'], destinationLabels: ['Osaka'] }]
+  );
+  // Also supports [jsname="yELBLe"] data attributes directly
+  const yDoc = el('div', {}, [
+    el('div', { jsname: 'yELBLe', 'data-origin-city-names': '曼谷', 'data-destination-city-names': '甲米' })
+  ]);
+  assert.deepEqual(
+    BOOKING_PAGE.extractBookingRouteLabels(yDoc, parsedSingle),
+    [{ originLabels: ['曼谷'], destinationLabels: ['甲米'] }]
+  );
+  // Ignore invalid titles containing numbers/prices
+  assert.deepEqual(
+    BOOKING_PAGE.extractBookingRouteLabels({ title: 'Google 机票' }, parsedSingle),
+    []
+  );
+});
+
+test('booking extractBookingFlightTimes extracts departure/arrival times, overnight +N offset, and stops', () => {
+  const doc = el('div', { role: 'main' }, [
+    el('div', { jsname: 'yELBLe', 'data-outbound-date': '2027-05-01' }),
+    el('div', { jsname: 'HSrbLb' }, [
+      el('div', { 'aria-label': '出发时间：06:45。', class: 'wtdjmc' }, '06:45'),
+      el('div', {}, [
+        el('div', { 'aria-label': '抵达时间：18:30。', class: 'XWcVob' }, '18:30'),
+        el('sup', {}, '+2')
+      ]),
+      el('div', {}, '经停 1 次 · 14 小时')
+    ])
+  ]);
+  const res = BOOKING_PAGE.extractBookingFlightTimes(doc, { dateText: '2027-05-01' });
+  assert.equal(res.stopsText, '转机1次');
+  assert.deepEqual(res.legTimes, [
+    { date: '2027-05-01', depTime: '06:45', arrTime: '18:30', dayOffset: '+2' }
+  ]);
+});
+
+test('search formatHistoryFlightLines renders 2-line airport+stops and date-time with +N day offset', () => {
+  const labels = { '1|DMK': '曼谷', '1|KBV': '甲米', '1|NRT': '东京' };
+  const overnight = {
+    flightKey: 'f_overnight',
+    meta: {
+      routeText: 'DMK→NRT',
+      stopsText: '转机1次',
+      dateText: '2027-05-01',
+      flightText: 'SL800',
+      legTimes: [{ date: '2027-05-01', depTime: '06:45', arrTime: '18:30', dayOffset: '+2' }]
+    }
+  };
+  assert.deepEqual(SEARCH_PAGE.formatHistoryFlightLines(overnight, labels, 'zh-CN'), {
+    titleLine: '曼谷DMK→东京NRT · 转机1次',
+    timeLine: '2027-05-01 06:45 → 18:30 +2'
+  });
+  assert.deepEqual(SEARCH_PAGE.formatHistoryFlightLines(overnight, labels, 'zh-TW'), {
+    titleLine: '曼谷DMK→东京NRT · 轉機1次',
+    timeLine: '2027-05-01 06:45 → 18:30 +2'
+  });
+  assert.deepEqual(SEARCH_PAGE.formatHistoryFlightLines(overnight, labels, 'en'), {
+    titleLine: '曼谷DMK→东京NRT · 1 stop',
+    timeLine: '2027-05-01 06:45 → 18:30 +2'
+  });
+
+  const legacy = {
+    flightKey: 'f_legacy',
+    meta: {
+      routeText: 'DMK→KBV',
+      stopsText: '直达',
+      dateText: '2027-05-01',
+      flightText: 'SL800'
+    }
+  };
+  assert.deepEqual(SEARCH_PAGE.formatHistoryFlightLines(legacy, labels, 'zh-CN'), {
+    titleLine: '曼谷DMK→甲米KBV · 直达',
+    timeLine: '2027-05-01'
+  });
+  assert.deepEqual(SEARCH_PAGE.formatHistoryFlightLines(legacy, labels, 'en'), {
+    titleLine: '曼谷DMK→甲米KBV · Nonstop',
+    timeLine: '2027-05-01'
+  });
+});
+
+test('DOM parsers support zh-TW and en Google Flights markup cleanly', () => {
+  // Traditional Chinese footer currency button + dialog confirm button
+  const twDoc = el('div', {}, [
+    el('button', { 'aria-label': '幣別 TWD' }, 'TWD'),
+    el('div', { jsname: 'HSrbLb' }, [
+      el('div', { 'aria-label': '出發時間：09:15。' }, '09:15'),
+      el('div', { 'aria-label': '抵達時間：07:10，隔天。' }, '07:10'),
+      el('div', {}, '直達 · 1小時')
+    ]),
+    el('div', { jsname: 'DDLpqe' }, [
+      el('div', { class: 'gN1nAc' }, [
+        el('div', { class: 'ogfYpf' }, '透過Trip.com預訂'),
+        el('span', { 'data-gs': 'tok', 'aria-label': '5000 新台幣', role: 'text' }, 'NT$5,000')
+      ]),
+      el('div', { class: 'gN1nAc' }, [
+        el('button', { 'aria-label': 'Continue with Agoda for $150' }, 'Continue'),
+        el('span', { 'data-gs': 'tok2', 'aria-label': '$150', role: 'text' }, '$150')
+      ])
+    ])
+  ]);
+  assert.equal(CURR.getDisplayedPageCurrency(twDoc), 'TWD');
+  const twTimes = BOOKING_PAGE.extractBookingFlightTimes(twDoc, { dateText: '2027-05-01' });
+  assert.deepEqual(twTimes.legStopCounts, [0]);
+  assert.equal(twTimes.legTimes[0].dayOffset, '+1');
+
+  const bookingState = BOOKING_PAGE.extractBookingPageState(twDoc, 2);
+  assert.equal(bookingState.amount, 150);
+  assert.equal(bookingState.provider, 'Agoda');
+
+  // Traditional Chinese search inputs fallback
+  const twSearchDoc = el('div', {}, [
+    el('input', { 'aria-label': '出發地？', value: '台北' }),
+    el('input', { 'aria-label': '目的地？', value: '東京' })
+  ]);
+  assert.deepEqual(SEARCH_PAGE.extractSearchLegLabels(twSearchDoc), [
+    { originLabels: ['台北'], destinationLabels: ['東京'] }
+  ]);
+});
+
+test('currency mode switch capability is enabled only on booking adapter', () => {
+  assert.equal(Boolean(BOOKING_PAGE.supportsCurrencyModeToggle), true);
+  assert.equal(Boolean(SEARCH_PAGE.supportsCurrencyModeToggle), false);
+});
+
+test('i18n _locales JSON files satisfy Chrome key rules, 100% key parity, and placeholder parity', () => {
+  const dirs = ['en', 'zh_CN', 'zh_TW'];
+  const parsed = {};
+  for (const dir of dirs) {
+    const filePath = path.join(rootDir, '_locales', dir, 'messages.json');
+    assert.equal(fs.existsSync(filePath), true, `Missing locale file: ${filePath}`);
+    const obj = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    for (const [key, entry] of Object.entries(obj)) {
+      assert.ok(/^[a-zA-Z0-9_]+$/.test(key), `Invalid Chrome i18n key "${key}" in ${dir}`);
+      assert.equal(typeof entry?.message, 'string', `Missing string message for "${key}" in ${dir}`);
+      assert.ok(entry.message.trim().length > 0, `Empty message for "${key}" in ${dir}`);
+    }
+    parsed[dir] = obj;
+  }
+
+  const baseKeys = Object.keys(parsed.en).sort();
+  for (const dir of ['zh_CN', 'zh_TW']) {
+    assert.deepEqual(
+      Object.keys(parsed[dir]).sort(),
+      baseKeys,
+      `Locale key mismatch between en and ${dir}`
+    );
+  }
+
+  const extractVars = (str) =>
+    Array.from(new Set(Array.from(String(str).matchAll(/\{([a-zA-Z0-9_]+)\}/g)).map((m) => m[1]))).sort();
+
+  for (const key of baseKeys) {
+    const expectedVars = extractVars(parsed.en[key].message);
+    for (const dir of ['zh_CN', 'zh_TW']) {
+      assert.deepEqual(
+        extractVars(parsed[dir][key].message),
+        expectedVars,
+        `Placeholder mismatch for "${key}" in ${dir}`
+      );
+    }
+  }
+});
+
+test('i18n detectDefaultLanguage and first-use default regions per language follow specification', () => {
+  assert.equal(I18N.detectDefaultLanguage('zh-TW'), 'zh-TW');
+  assert.equal(I18N.detectDefaultLanguage('zh-HK'), 'zh-TW');
+  assert.equal(I18N.detectDefaultLanguage('zh_Hant_MO'), 'zh-TW');
+  assert.equal(I18N.detectDefaultLanguage('zh-CN'), 'zh-CN');
+  assert.equal(I18N.detectDefaultLanguage('zh-SG'), 'zh-CN');
+  assert.equal(I18N.detectDefaultLanguage('zh'), 'zh-CN');
+  assert.equal(I18N.detectDefaultLanguage('en-US'), 'en');
+  assert.equal(I18N.detectDefaultLanguage('ja-JP'), 'en');
+  assert.equal(I18N.detectDefaultLanguage('fr-FR'), 'en');
+
+  const zhCnDef = GFRS.sanitizeSettings(null, 'zh-CN');
+  assert.equal(zhCnDef.language, 'zh-CN');
+  assert.deepEqual(zhCnDef.regions.map((r) => r.gl), ['HK', 'JP', 'PH', 'US']);
+
+  const zhTwDef = GFRS.sanitizeSettings(null, 'zh-TW');
+  assert.equal(zhTwDef.language, 'zh-TW');
+  assert.deepEqual(zhTwDef.regions.map((r) => r.gl), ['TW', 'HK', 'JP', 'PH', 'US']);
+  assert.equal(zhTwDef.regions[0].label, '🇹🇼 台灣');
+
+  const enDef = GFRS.sanitizeSettings(null, 'ja-JP');
+  assert.equal(enDef.language, 'en');
+  assert.deepEqual(enDef.regions.map((r) => `${r.gl}:${r.label}`), [
+    'US:🇺🇸 US',
+    'GB:🇬🇧 UK',
+    'SG:🇸🇬 SG',
+    'PH:🇵🇭 PH'
+  ]);
+});
+
+test('i18n Scheme A preserves user regions & custom labels across language switches and v0.1 migration', () => {
+  // Upgrading v0.1 config preserves user regions & switches unmodified preset names dynamically
+  const v01MigratedToEn = GFRS.sanitizeSettings({
+    language: 'en',
+    regions: [
+      { id: 'hk', label: '🇭🇰 香港', gl: 'HK', curr: 'HKD', enabled: true },
+      { id: 'hk_vip', label: '🇭🇰 香港企业价', gl: 'HK', curr: 'HKD', enabled: true },
+      { id: 'mo_edit', label: '🇭🇰 香港', gl: 'MO', curr: 'MOP', enabled: true }
+    ]
+  });
+  assert.deepEqual(v01MigratedToEn.regions.map((r) => r.gl), ['HK', 'HK', 'MO']);
+  assert.equal(v01MigratedToEn.regions[0].label, '🇭🇰 HK');
+  assert.equal(v01MigratedToEn.regions[0].customLabel, false);
+  // Custom label stays verbatim
+  assert.equal(v01MigratedToEn.regions[1].label, '🇭🇰 香港企业价');
+  assert.equal(v01MigratedToEn.regions[1].customLabel, true);
+  // Changing gl from HK to MO must NOT translate '🇭🇰 香港' as an HK preset
+  assert.equal(v01MigratedToEn.regions[2].label, '🇭🇰 香港');
+  assert.equal(v01MigratedToEn.regions[2].customLabel, true);
+
+  // validateRegionDrafts returns semantic errorCode + localized error
+  const emptyGl = GFRS.validateRegionDrafts([{ id: 'x', label: 'X', gl: '', curr: 'USD', enabled: true }], false, 'en');
+  assert.equal(emptyGl.ok, false);
+  assert.equal(emptyGl.errorCode, 'errors_region_empty_gl');
+  assert.ok(emptyGl.error.includes('Country code'));
+});
+
+test('options.html data-i18n attributes all exist in _locales and include i18n.js first', () => {
+  const html = fs.readFileSync(path.join(rootDir, 'options.html'), 'utf8');
+  const enMessages = JSON.parse(fs.readFileSync(path.join(rootDir, '_locales/en/messages.json'), 'utf8'));
+  const attrMatches = Array.from(html.matchAll(/data-i18n(?:-(?:title|placeholder))?="([^"]+)"/g));
+  assert.ok(attrMatches.length > 20, 'Expected declarative data-i18n attributes in options.html');
+  for (const m of attrMatches) {
+    assert.ok(enMessages[m[1]], `Missing _locales key "${m[1]}" referenced in options.html`);
+  }
+  assert.ok(html.indexOf('<script src="i18n.js">') < html.indexOf('<script src="shared.js">'));
 });
 
 test('obsolete parser.js has been cleanly removed after vertical cohesion refactor', () => {

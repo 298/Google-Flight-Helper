@@ -1,8 +1,9 @@
 {
   "manifest_version": 3,
-  "name": "google flight助手",
-  "version": "0.1",
-  "description": "支持快速查询google flight多个国家售价、保存最近搜索记录、按价格排列购票渠道。",
+  "name": "__MSG_app_name__",
+  "version": "0.2",
+  "description": "__MSG_app_desc__",
+  "default_locale": "en",
   "permissions": [
     "storage"
   ],
@@ -18,6 +19,7 @@
         "https://www.google.com/travel/flights/*"
       ],
       "js": [
+        "i18n.js",
         "shared.js",
         "tfs.js",
         "currency.js",

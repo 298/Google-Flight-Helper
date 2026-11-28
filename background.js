@@ -2,11 +2,50 @@
   'use strict';
 
   if (typeof importScripts === 'function') {
-    importScripts('shared.js');
+    importScripts('i18n.js', 'shared.js');
   }
 
+  const I18N = root.GFRS_I18N || (typeof require === 'function' ? require('./i18n.js') : null);
   const GFRS = root.GFRS || (typeof require === 'function' ? require('./shared.js') : null);
   let activeScan = null;
+  let localesReadyPromise = null;
+
+  function ensureLocalesReady() {
+    if (!I18N || typeof I18N.loadCatalogsInExtensionContext !== 'function') {
+      return Promise.resolve();
+    }
+    if (typeof I18N.hasCatalogsLoaded === 'function' && I18N.hasCatalogsLoaded()) {
+      return Promise.resolve();
+    }
+    if (!localesReadyPromise) {
+      localesReadyPromise = I18N.loadCatalogsInExtensionContext().finally(() => {
+        localesReadyPromise = null;
+      });
+    }
+    return localesReadyPromise;
+  }
+
+  function tScan(scan, key, params) {
+    const lang = (scan && scan.lang) || (I18N ? I18N.detectDefaultLanguage() : 'en');
+    return I18N ? I18N.t(lang, key, params) : key;
+  }
+
+  function getRegionLabel(region, scan) {
+    const lang = (scan && scan.lang) || (I18N ? I18N.detectDefaultLanguage() : 'en');
+    return I18N ? I18N.getRegionDisplayLabel(region, lang) : (region && region.label) || '';
+  }
+
+  if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.onChanged) {
+    chrome.storage.onChanged.addListener((changes, areaName) => {
+      if (areaName !== 'local' || !activeScan || !GFRS) return;
+      if (changes[GFRS.STORAGE_KEYS.SETTINGS]) {
+        const nextSettings = GFRS.sanitizeSettings(changes[GFRS.STORAGE_KEYS.SETTINGS].newValue);
+        if (nextSettings && nextSettings.language) {
+          activeScan.lang = nextSettings.language;
+        }
+      }
+    });
+  }
 
   if (typeof chrome !== 'undefined' && chrome.action && chrome.action.onClicked) {
     chrome.action.onClicked.addListener(() => {
@@ -250,7 +289,13 @@
     }
 
     if (syncResp.changed) {
-      updateScanStatus(scan, `已切换 ${region.label} 货币为 ${targetCurr}，等待刷新报价...`);
+      updateScanStatus(
+        scan,
+        tScan(scan, 'scan_currency_switched', {
+          region: getRegionLabel(region, scan),
+          curr: targetCurr
+        })
+      );
       const reloadedAfterCurr = await waitForReloadAfterCurrencySync(
         scan,
         scan.scanTabId,
@@ -287,12 +332,26 @@
     for (let attempt = 1; attempt <= settings.maxRetriesIfIncomplete; attempt += 1) {
       if (scan.cancelled) break;
 
+      const regionName = getRegionLabel(region, scan);
       if (attempt === 1) {
-        updateScanStatus(scan, `正在查询 ${region.label} (${targetCurr}) ${progressPrefix}...`);
+        updateScanStatus(
+          scan,
+          tScan(scan, 'scan_querying', {
+            region: regionName,
+            curr: targetCurr,
+            index: idx + 1,
+            total: totalRegions
+          })
+        );
       } else {
         updateScanStatus(
           scan,
-          `${region.label} 结果不足${settings.minBookingOptions}条或货币未就绪，重刷重试 (${attempt}/${settings.maxRetriesIfIncomplete})...`
+          tScan(scan, 'scan_retrying', {
+            region: regionName,
+            min: settings.minBookingOptions,
+            attempt,
+            max: settings.maxRetriesIfIncomplete
+          })
         );
       }
 
@@ -350,7 +409,10 @@
         const retryWait = randomDelayMs(settings);
         updateScanStatus(
           scan,
-          `${region.label} 暂未拿到完整报价，安全等待 ${Math.round(retryWait / 1000)}s 后重试...`
+          tScan(scan, 'scan_retry_wait', {
+            region: getRegionLabel(region, scan),
+            sec: Math.round(retryWait / 1000)
+          })
         );
         const ok = await cancellableSleep(scan, retryWait);
         if (!ok) break;
@@ -358,7 +420,13 @@
     }
 
     if (!gotComplete && !scan.cancelled) {
-      updateScanStatus(scan, `${region.label} 仍不足${settings.minBookingOptions}条结果，已跳过继续`);
+      updateScanStatus(
+        scan,
+        tScan(scan, 'scan_skipped_incomplete', {
+          region: getRegionLabel(region, scan),
+          min: settings.minBookingOptions
+        })
+      );
     }
   }
 
@@ -384,13 +452,15 @@
     let useCurrentCurr = false;
 
     try {
+      await ensureLocalesReady();
       const settings = await GFRS.loadSettings();
+      scan.lang = settings.language;
       useCurrentCurr = Boolean(settings.useCurrentPageCurrency);
       const fixedCurr = useCurrentCurr ? (currentDisplayedCurrency || originalCurr) : '';
       const enabledRegions = settings.regions.filter((r) => r.enabled);
 
       if (enabledRegions.length === 0) {
-        updateScanStatus(scan, '没有启用的国家/地区，请先在设置中启用', { running: false, error: true });
+        updateScanStatus(scan, tScan(scan, 'scan_no_enabled_regions'), { running: false, error: true });
         return;
       }
 
@@ -400,7 +470,6 @@
         if (scan.cancelled) break;
         const region = enabledRegions[idx];
         const targetCurr = useCurrentCurr && fixedCurr ? fixedCurr : region.curr;
-        const progressPrefix = `(${idx + 1}/${totalRegions})`;
 
         const reusedSource = await tryReadSourceTab(
           scan,
@@ -412,7 +481,14 @@
           currentRegionKey
         );
         if (reusedSource) {
-          updateScanStatus(scan, `已读取当前页 ${region.label} ${progressPrefix}`);
+          updateScanStatus(
+            scan,
+            tScan(scan, 'scan_reused_source', {
+              region: getRegionLabel(region, scan),
+              index: idx + 1,
+              total: totalRegions
+            })
+          );
           continue;
         }
 
@@ -421,11 +497,7 @@
         } catch (err) {
           // Content script unreachable usually means Google redirected outside /travel/flights/* (e.g. /sorry/ CAPTCHA)
           scan.cancelled = true;
-          updateScanStatus(
-            scan,
-            '检测到页面跳转或人机验证，已自动停止查询，请稍后再试',
-            { running: false, error: true }
-          );
+          updateScanStatus(scan, tScan(scan, 'scan_captcha_stopped'), { running: false, error: true });
           return;
         }
 
@@ -434,7 +506,12 @@
           const waitMs = randomDelayMs(settings);
           updateScanStatus(
             scan,
-            `安全延时 ${Math.round(waitMs / 1000)}s 后查询 ${nextRegion.label} (${idx + 2}/${totalRegions})...`
+            tScan(scan, 'scan_next_delay', {
+              sec: Math.round(waitMs / 1000),
+              region: getRegionLabel(nextRegion, scan),
+              index: idx + 2,
+              total: totalRegions
+            })
           );
           const ok = await cancellableSleep(scan, waitMs);
           if (!ok) break;
@@ -442,11 +519,17 @@
       }
 
       if (!scan.cancelled) {
-        updateScanStatus(scan, '全区查价完成', { running: false, completed: true });
+        updateScanStatus(scan, tScan(scan, 'scan_completed'), { running: false, completed: true });
       }
     } catch (err) {
       if (scan && !scan.cancelled) {
-        updateScanStatus(scan, `查价中断: ${err.message || '未知错误'}`, { running: false, error: true });
+        updateScanStatus(
+          scan,
+          tScan(scan, 'scan_interrupted', {
+            error: (err && err.message) || tScan(scan, 'scan_unknown_error')
+          }),
+          { running: false, error: true }
+        );
       }
     } finally {
       const tabIdToClose = scan.scanTabId;
@@ -476,7 +559,21 @@
             activeScan.scanTabId &&
             sender.tab.id === activeScan.scanTabId
         );
-        sendResponse({ isScanTab });
+        if (I18N && (!I18N.hasCatalogsLoaded || !I18N.hasCatalogsLoaded())) {
+          ensureLocalesReady()
+            .catch(() => {})
+            .finally(() => {
+              sendResponse({
+                isScanTab,
+                i18nCatalogs: I18N ? I18N.getCatalogs() : null
+              });
+            });
+          return true;
+        }
+        sendResponse({
+          isScanTab,
+          i18nCatalogs: I18N ? I18N.getCatalogs() : null
+        });
         return false;
       }
 
@@ -500,7 +597,7 @@
           const scanToStop = activeScan;
           scanToStop.cancelled = true;
           scanToStop.running = false;
-          updateScanStatus(scanToStop, '已手动停止查询', { running: false });
+          updateScanStatus(scanToStop, tScan(scanToStop, 'scan_stopped_manual'), { running: false });
           if (scanToStop.scanTabId) {
             const id = scanToStop.scanTabId;
             scanToStop.scanTabId = null;
@@ -533,8 +630,10 @@
           sourceTabId: sender && sender.tab ? sender.tab.id : null,
           flightKey: message.flightKey,
           meta: message.meta || null,
-          statusText: '准备开始依次查价...'
+          lang: message.language || (I18N ? I18N.detectDefaultLanguage() : 'en'),
+          statusText: ''
         };
+        scan.statusText = tScan(scan, 'scan_init_starting');
         activeScan = scan;
         runScan(
           scan,

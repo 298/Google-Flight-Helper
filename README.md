@@ -1,47 +1,50 @@
-# Google Flight 助手 (Google-Flight-Helper)
+# Google Flight Helper (Google-Flight-Helper)
 
-面向 Google Flights 特价机票搜索与跨区比价的轻量级 Chrome 浏览器插件：支持快速查询多个国家售价、保存最近搜索记录、按价格排列购票渠道。
+A lightweight Chrome extension for comparing Google Flights fares across countries, saving recent airports and flight history, and automatically expanding and sorting booking options by price (supports **English / 简体中文 / 繁體中文**).
 
-## 它能帮你做什么
+<!-- README-I18N:START -->
 
-同一趟航班在不同国家/地区的 Google Flights 上，由于售票渠道和区域补贴不同，实际出票价格往往有差异。这个插件帮你把繁琐的切区、填机场、翻找低价渠道变成一两下点击：
+**English** | [简体中文](./README.zh-CN.md) | [繁體中文](./README.zh-TW.md)
 
-### 1. 一键切换国家 / 货币比价
-- 打开 Google Flights 搜索页或航班详情页时，右下角会出现 **`✈️ google flight助手`** 悬浮面板，无需每次翻到网页底部切换国家与货币。
-- 默认内置 **香港、日本、菲律宾、美国** 4 个常用地区，支持在设置页增删、开关和排序（内置 12 个常用地区快捷选项，也支持自定义任意国家/货币代码）。
-- 支持两种比价方式：
-  - **按各自当地货币查询**：每个国家切到对应常用货币查看，适合对比原生当地报价。
-  - **统一按当前页面货币查询**：保持当前页面货币不变，只切换售票国家/地区，一眼看出哪国更便宜。
+<!-- README-I18N:END -->
 
-### 2. 搜索页：快速填入最近机场 & 查看历史比价总表
-- **最近出发地 / 目的地快捷追加**：自动记住你最近搜过的 **10 个出发地** 和 **10 个目的地**。换航线或比价时不用重复打字，直接点击就能把机场追加到当前搜索条件里（遵循 Google 单侧最多 5 个地点的规则；多程搜索时先点一下页面里的目标输入框，再点历史机场即可填入）。
-- **📊 历史查价对比总表**：记录并汇总你查过的航班在各个国家的价格。支持在 **「相关航线」** 和 **「全部」** 之间切换，各国价格按从低到高排列；看到划算的报价，点击即可直接打开对应国家的预订详情页，也支持随时删除单条记录。
+## Features
 
-### 3. 航班详情页：渠道自动低价排序 & 低风控依次查价
-- **自动展开折叠渠道并按低价排序**：进入航班详情页时，自动点开被折叠的「另外预订选项」，并直接在原页面里把各航司和代理商（OTA）按价格从低到高排好，哪家最便宜一眼看到（可在设置页自由开关）。
-- **浏览即自动记录**：平时手动点不同国家切换页面时，零额外请求顺便记下当前最低价；如果页面还没加载完整，不会覆盖之前已记录的完整最低价。
-- **🔍 依次查价**：点击一键查价后，插件会模拟正常人的浏览节奏（可设置地区切换间隔、随机浮动等待时间和最少结果校验条数），用一个后台临时标签页挨个查询已启用的国家报价，查完自动帮你还原回原来的显示货币；若遇到异常跳转或人机验证会立刻停止，尽量降低风控风险。
+### 1. One-Click Country & Currency Switching
+- **Floating panel (`✈️ Google Flight Helper`)**: Switch sales regions and currencies directly on Google Flights search and flight booking pages without scrolling to the page footer.
+- **Multi-language & custom regions**: Supports **English, 简体中文, and 繁體中文**. First-time setup detects your browser language and populates matching default regions; switching languages in Settings keeps your configured countries intact (12 built-in quick presets plus custom `gl` / `curr` entries, toggling, and reordering).
+- **Dual pricing modes** (toggle **Always use current currency** directly on flight details pages):
+  - **Per-country currency**: Switch to each country's local currency to inspect native regional pricing.
+  - **Always use current currency**: Keep your active display currency fixed while changing sales country so price differences stand out at a glance.
 
-### 4. 安全与隐私
-- 插件仅在 `https://www.google.com/travel/flights/*` 网址生效，访问其他网站时完全不工作。
-- 所有设置、最近搜索机场和历史查价记录都只保存在你自己的浏览器本地（最多缓存最近 50 趟航班），不会上传到任何服务器。
+### 2. Search Page: Quick Airports & Flight History
+- **Recent Origins & Destinations**: Automatically saves your last **10 origins** and **10 destinations**—click any chip to append it to the current search (up to 5 locations per side; for multi-city trips, click the target leg field first).
+- **📊 Flight History**: Automatically saves viewed flights with **Related / All** filtering, displaying city IATA codes, stops, and departure/arrival times (with `+1` / `+2` overnight day offsets). Click any entry to reopen its details page or delete it anytime.
 
-## 使用要求
+### 3. Flight Details Page: Option Sorting & Sequential Price Scan
+- **Auto-expand & sort by lowest price**: Automatically expands collapsed booking options and sorts native airline/OTA rows from lowest to highest price (toggleable in Settings).
+- **Auto-record while browsing**: Automatically records the lowest complete price whenever you manually switch countries, without overwriting a complete record with partial results.
+- **🔍 Scan Prices**: On click, sequentially checks enabled regions in a single temporary background tab using your configured interval, random jitter, and minimum option threshold, then restores your original currency. Stops immediately on unexpected redirects or CAPTCHAs.
 
-- 电脑端 **Google Chrome** 或兼容 Manifest V3 的 Chromium 内核浏览器（建议 Chrome 116 及以上版本）。
-- 开箱即用，无需安装额外运行环境或执行编译。
+### 4. Security & Privacy
+- Runs only on `https://www.google.com/travel/flights/*` and stays inactive on all other sites.
+- All settings, recent airports, and cached flight history (up to 50 flights) stay strictly in local Chrome storage and are never uploaded.
 
-## 安装与使用
+## Installation & Usage
 
-1. 前往本仓库的 [Releases 页面](https://github.com/298/Google-Flight-Helper/releases) 下载最新版本的压缩包（例如 `Google-Flight-Helper-v0.1.zip`）。
-2. 将压缩包解压到一个平时不会误删的固定文件夹中（确认文件夹里面能直接看到 `manifest.json`）。
-3. 打开 Chrome 浏览器，在地址栏输入 `chrome://extensions/` 并按回车。
-4. 打开右上角的 **「开发者模式」** 开关。
-5. 点击左上角的 **「加载已解压的扩展程序」**，选中刚刚解压出来的文件夹。
-6. 打开 [Google Flights](https://www.google.com/travel/flights)，右下角即可使用；点击面板右上角 **`⚙️`** 或浏览器工具栏里的插件图标可进入详细设置页面。
+> Requirements: Desktop **Google Chrome** (116+ recommended) or compatible Manifest V3 Chromium browser. Ready to use with no build step.
 
-## 版本说明
+1. Download the latest release archive (e.g., `Google-Flight-Helper-v0.2.zip`) from the [Releases page](https://github.com/298/Google-Flight-Helper/releases) and extract it to a permanent folder containing `manifest.json`.
+2. Open `chrome://extensions/` in Chrome and enable **Developer mode** in the top-right corner.
+3. Click **Load unpacked** and select the extracted folder.
+4. Visit [Google Flights](https://www.google.com/travel/flights) to use the floating panel; click **`⚙️`** on the panel or the extension toolbar icon to open Settings.
+
+## Release Notes
+
+### v0.2
+- Added **English / 简体中文 / 繁體中文** localization across the floating panel, Settings page, and Chrome metadata, with Google Flights DOM support for Simplified Chinese, Traditional Chinese, and English pages, automatic browser-language default regions on first run, and non-destructive Settings language switching.
+- Fixed incomplete expansion of collapsed booking options on flight details pages so price sorting includes all hidden providers.
+- Moved the **Always use current currency** quick toggle onto the booking page panel; upgraded search history to two-line **📊 Flight History** cards (route/stops + departure/arrival times with `+1/+2` day offsets) and a side-by-side recent airports layout.
 
 ### v0.1
-- 首个公开整理版本（插件版本号 `0.1`）。
-- 支持快速切换国家/货币（一国一币与统一货币双模式）、最近出发地/目的地记录与快捷追加（兼容单程、往返与多程搜索）、搜索页可折叠「历史查价对比总表」、航班详情页自动展开并按价格从低到高排列购票渠道，以及低风控多地区依次查价。
+- Initial public release: multi-country/currency switching, recent airport quick-append (one-way, round-trip, multi-city), flight price history, automatic booking option expansion/sorting, and rate-limited sequential multi-region scanning.

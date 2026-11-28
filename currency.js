@@ -14,7 +14,7 @@
     if (typeof doc.querySelectorAll !== 'function') return null;
     const buttons = Array.from(doc.querySelectorAll('button[aria-label]'));
     return (
-      buttons.find((btn) => /(?:币种|货币|Currency)/i.test(btn.getAttribute('aria-label') || '')) ||
+      buttons.find((btn) => /(?:币种|幣別|貨幣|Currency)/i.test(btn.getAttribute('aria-label') || '')) ||
       null
     );
   }
@@ -61,23 +61,75 @@
     return true;
   }
 
-  function triggerWizClick(el) {
+  function triggerWizClick(el, opts = {}) {
     if (!el) return;
     if (typeof el.dispatchEvent === 'function' && typeof MouseEvent === 'function') {
       const view = typeof window !== 'undefined' ? window : undefined;
-      const baseOpts = { bubbles: true, cancelable: true, view };
-      if (typeof PointerEvent === 'function') {
-        el.dispatchEvent(new PointerEvent('pointerdown', { ...baseOpts, pointerId: 1, isPrimary: true }));
+      let coords = {};
+      if (typeof el.getBoundingClientRect === 'function') {
+        try {
+          const rect = el.getBoundingClientRect();
+          if (rect && rect.width > 0 && rect.height > 0) {
+            const clientX = Math.round(rect.left + rect.width / 2);
+            const clientY = Math.round(rect.top + rect.height / 2);
+            coords = {
+              clientX,
+              clientY,
+              screenX: clientX,
+              screenY: clientY
+            };
+          }
+        } catch (_) {}
       }
-      el.dispatchEvent(new MouseEvent('mousedown', { ...baseOpts, buttons: 1 }));
+      const baseOpts = {
+        bubbles: true,
+        cancelable: true,
+        composed: true,
+        view,
+        button: 0,
+        ...coords
+      };
       if (typeof PointerEvent === 'function') {
-        el.dispatchEvent(new PointerEvent('pointerup', { ...baseOpts, pointerId: 1, isPrimary: true }));
+        el.dispatchEvent(
+          new PointerEvent('pointerdown', {
+            ...baseOpts,
+            pointerId: 1,
+            isPrimary: true,
+            pointerType: 'mouse',
+            buttons: 1
+          })
+        );
       }
-      el.dispatchEvent(new MouseEvent('mouseup', { ...baseOpts, buttons: 0 }));
-      if (typeof el.click === 'function') {
-        el.click();
+      el.dispatchEvent(new MouseEvent('mousedown', { ...baseOpts, buttons: 1, detail: 1 }));
+      if (typeof PointerEvent === 'function') {
+        el.dispatchEvent(
+          new PointerEvent('pointerup', {
+            ...baseOpts,
+            pointerId: 1,
+            isPrimary: true,
+            pointerType: 'mouse',
+            buttons: 0
+          })
+        );
+      }
+      el.dispatchEvent(new MouseEvent('mouseup', { ...baseOpts, buttons: 0, detail: 1 }));
+      if (opts.syntheticClickEvent || typeof el.click !== 'function') {
+        if (typeof PointerEvent === 'function') {
+          el.dispatchEvent(
+            new PointerEvent('click', {
+              ...baseOpts,
+              pointerId: 1,
+              isPrimary: true,
+              pointerType: 'mouse',
+              buttons: 0,
+              detail: 1
+            })
+          );
+        } else {
+          el.dispatchEvent(new MouseEvent('click', { ...baseOpts, buttons: 0, detail: 1 }));
+        }
       } else {
-        el.dispatchEvent(new MouseEvent('click', { ...baseOpts, detail: 1 }));
+        el.click();
       }
       return;
     }
@@ -164,7 +216,7 @@
     if (byJslog) return byJslog;
 
     const byText = buttons.find((b) =>
-      /^(确定|确认|OK|Done|Apply)$/i.test(gfrs.normalizeSpace(b.textContent || ''))
+      /^(确定|确认|確定|確認|OK|Done|Apply)$/i.test(gfrs.normalizeSpace(b.textContent || ''))
     );
     if (byText) return byText;
 
