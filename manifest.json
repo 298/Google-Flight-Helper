@@ -1,0 +1,45 @@
+{
+  "manifest_version": 3,
+  "name": "google flight助手",
+  "version": "0.1",
+  "description": "支持快速查询google flight多个国家售价、保存最近搜索记录、按价格排列购票渠道。",
+  "permissions": [
+    "storage"
+  ],
+  "host_permissions": [
+    "https://www.google.com/travel/flights/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://www.google.com/travel/flights/*"
+      ],
+      "js": [
+        "shared.js",
+        "tfs.js",
+        "currency.js",
+        "pages/booking.js",
+        "pages/search.js",
+        "content.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
+  "options_page": "options.html",
+  "action": {
+    "default_title": "google flight助手 - 配置",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  }
+}

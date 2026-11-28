@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>google flight助手 - 配置</title>
+  <link rel="stylesheet" href="options.css" />
+</head>
+<body>
+  <main class="container">
+    <header class="page-header">
+      <div>
+        <h1>✈️ google flight助手</h1>
+        <p class="subtitle">配置常用国家/地区与货币组合，以及低风控依次查价延时参数</p>
+      </div>
+      <button id="save-btn" class="btn primary" type="button">保存设置</button>
+    </header>
+
+    <div id="toast" class="toast" aria-live="polite"></div>
+
+    <section class="card">
+      <div class="section-head">
+        <div>
+          <h2>1. 国家与货币组合</h2>
+          <p class="hint">按从上到下顺序展示在页面快捷条中。点击页面按钮时将直接切换 URL 的 <code>gl</code>（国家）和 <code>curr</code>（货币）。</p>
+        </div>
+        <div class="btn-group">
+          <button id="add-region-btn" class="btn" type="button">+ 添加自定义</button>
+          <button id="reset-regions-btn" class="btn" type="button">恢复默认 4 地区</button>
+        </div>
+      </div>
+
+      <label class="mode-toggle">
+        <input id="use-current-page-currency" type="checkbox" />
+        <div>
+          <span class="field-label">按当前页面货币查询其他国家价格</span>
+          <span class="field-desc">勾选时禁止编辑各国货币（保留原有货币代码不丢失，方便以后随时切回）；不勾选时可编辑各国货币，按指定货币「一国一价」查询。</span>
+        </div>
+      </label>
+
+      <div class="preset-bar">
+        <span class="preset-label">快速添加常用地区：</span>
+        <div id="preset-chips" class="preset-chips"></div>
+      </div>
+
+      <div class="table-wrap">
+        <table class="region-table">
+          <thead>
+            <tr>
+              <th>启用</th>
+              <th>按钮显示名称</th>
+              <th>国家代码 (gl)</th>
+              <th>货币代码 (curr)</th>
+              <th>排序 / 操作</th>
+            </tr>
+          </thead>
+          <tbody id="regions-tbody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="section-head">
+        <div>
+          <h2>2. 查价延时与完整度校验</h2>
+          <p class="hint">仅当您手动点击页面上的「🔍 依次查价」时生效；平时手动点击切换国家不会产生任何额外请求。</p>
+        </div>
+      </div>
+
+      <div class="form-grid">
+        <label class="field">
+          <span class="field-label">地区间请求 / 重试间隔（秒）</span>
+          <input id="between-delay" type="number" min="1.5" max="60" step="0.5" />
+          <span class="field-desc">每次切换国家或结果不足重试前的等待时间（建议 ≥ 3.5 秒）</span>
+        </label>
+
+        <label class="field">
+          <span class="field-label">随机附加抖动（秒）</span>
+          <input id="jitter-delay" type="number" min="0" max="30" step="0.5" />
+          <span class="field-desc">在基础间隔上额外随机增加 0 ~ N 秒，模拟人工节奏</span>
+        </label>
+
+        <label class="field">
+          <span class="field-label">页面加载等待时间（秒）</span>
+          <input id="render-wait" type="number" min="1" max="20" step="0.5" />
+          <span class="field-desc">网页加载完成后再等待若干秒，让异步 OTA 报价渲染出来</span>
+        </label>
+
+        <label class="field">
+          <span class="field-label">完整报价最少结果数（条）</span>
+          <input id="min-options" type="number" min="1" max="5" step="1" />
+          <span class="field-desc">下方「预订选项」列表至少出现该数量的结果，才认为报价完整并采用右上角最低价（默认 2 条）</span>
+        </label>
+
+        <label class="field">
+          <span class="field-label">结果不足时最多尝试次数</span>
+          <input id="max-retries" type="number" min="1" max="5" step="1" />
+          <span class="field-desc">同一地区结果不足时最多刷新几次（含首次，默认 3 次，避免死循环）</span>
+        </label>
+
+        <label class="field checkbox-field">
+          <input id="keep-hl" type="checkbox" />
+          <div>
+            <span class="field-label">切换地区时保留界面语言（hl 参数）</span>
+            <span class="field-desc">保持当前中文界面（如 <code>hl=zh-CN</code>），只切换销售地区与货币</span>
+          </div>
+        </label>
+
+        <label class="field checkbox-field">
+          <input id="auto-expand-booking" type="checkbox" />
+          <div>
+            <span class="field-label">详情页自动展开折叠渠道并按低价排序</span>
+            <span class="field-desc">进入航班详情页时自动点开「另外预订选项」，并直接在原生列表按价格从低到高排序展示</span>
+          </div>
+        </label>
+      </div>
+
+      <div class="notice">
+        <strong>安全防风控机制：</strong>
+        依次查价仅在您点击按钮后按顺序通过单个后台标签页低频访问；若检测到页面异常跳转或 Google 人机验证（CAPTCHA），扩展会立即终止任务并关闭临时标签页。
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="section-head">
+        <div>
+          <h2>3. 本地价格缓存</h2>
+          <p class="hint">仅保存在您的 Chrome 本地存储中（最多保留最近 50 趟航班记录，不上传任何服务器）。</p>
+        </div>
+        <div class="cache-actions">
+          <span id="cache-stats" class="cache-stats">已缓存 0 趟航班</span>
+          <button id="clear-recent-btn" class="btn" type="button">清空最近地点记录</button>
+          <button id="clear-cache-btn" class="btn danger" type="button">清空全部历史缓存</button>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script src="shared.js"></script>
+  <script src="options.js"></script>
+</body>
+</html>

@@ -1,0 +1,29 @@
+# Dependencies & caches
+node_modules/
+.npm/
+.pnpm-store/
+
+# Release packages
+*.zip
+*.crx
+*.pem
+dist/
+build/
+
+# Logs & temporary files
+*.log
+*.tmp
+*.swp
+*.swo
+*~
+
+# OS metadata
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# Editor & local environment files
+.vscode/
+.idea/
+.env
+.env.*
